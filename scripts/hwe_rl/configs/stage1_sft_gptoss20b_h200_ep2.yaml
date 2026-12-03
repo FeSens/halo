@@ -1,0 +1,78 @@
+# Stage 1 SFT (Hopper H200 / HF Jobs / 2x-8x H200 fallback) — openai/gpt-oss-20b LoRA SFT.
+# Uses flash_attention_3 + reset_sinks: true on Hopper (Hopper lacks a fused live-sink kernel at 32K).
+# Pair with stage2_dpo / stage2b_offline_grpo using `--attn_implementation=flash_attention_3 --reset_sinks=true`
+# on Hopper, or use stage1_sft_gptoss20b_b200_ep8.yaml on Blackwell B200/B300 for online vLLM RL.
+#
+# Launch on HF Jobs (h200x2 or h200x8) or Nebius H200:
+#   torchrun --nproc_per_node=2 scripts/training/sft.py scripts/hwe_rl/configs/stage1_sft_gptoss20b_h200_ep2.yaml
+
+# --- Model ---
+model_name_or_path: openai/gpt-oss-20b
+model_init_kwargs:
+  output_router_logits: true
+  router_aux_loss_coef: 0.001
+attn_implementation: flash_attention_3
+reset_sinks: true
+
+# --- Dataset ---
+dataset:
+  - scarionn/hwe-rl-halo-sft
+conversation_field: prompt
+tools_field: tools
+chat_template: jinja-templates/gpt-oss/gpt-oss-harmony.jinja
+force_chat_template: true
+assistant_message_template: "<|start|>assistant"
+train_on_completions_only: true
+dataset_num_proc: 16
+
+# --- Parallelism ---
+expert_parallel_size: 2
+ep_scope: node
+use_grouped_gemm: true
+
+# --- LoRA ---
+use_peft: true
+lora_r: 64
+lora_alpha: 128
+lora_dropout: 0.0
+lora_target_modules:
+  - q_proj
+  - k_proj
+  - v_proj
+  - o_proj
+  - gate_up_proj
+  - down_proj
+merge_expert_lora_on_save: true
+
+# --- Sequence Length & Packing ---
+packing: true
+max_length: 32768
+
+# --- Training Schedule ---
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 8
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+num_train_epochs: 2.0
+learning_rate: 2.0e-05
+lr_scheduler_type: cosine
+warmup_steps: 20
+weight_decay: 0.01
+max_grad_norm: 1.0
+seed: 42
+data_seed: 42
+
+# --- Output ---
+output_dir: /outputs/hwe-rl-stage1-sft-gptoss20b-h200
+save_strategy: steps
+save_steps: 50
+eval_strategy: steps
+eval_steps: 50
+save_total_limit: 3
+save_only_model: true
+logging_steps: 1
+logging_first_step: true
+report_to: none
+dataloader_num_workers: 4

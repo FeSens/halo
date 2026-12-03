@@ -1,0 +1,148 @@
+# Stage 3 Online Async Multi-Turn Environmental GRPO — openai/gpt-oss-20b on HweRtlEnvironment (hwe_rtl).
+# Model iteratively reads RTL, edits SystemVerilog, runs Verilator/riscv-formal/cosim/timing self-checks,
+# inspects failure logs, fixes bugs, and receives deterministic hardware verification rewards.
+#
+# Layout (1x 8-GPU Blackwell node on Nebius or Modal):
+#   - GPUs 0,1,2,3: 2x vLLM rollout servers (TP=2 each, halo:vllm-0.32.0 with gpt-oss text tool & reasoning parsers)
+#   - GPUs 4,5,6,7: 4-GPU trainer (DP=4, ZeRO-2, LoRA r=64 attention+experts, routing_replay: rollout)
+#
+# Launch:
+#   CUDA_VISIBLE_DEVICES=4,5,6,7 DIST_NCCL_TIMEOUT_MINUTES=60 torchrun --nproc_per_node=4 \
+#     scripts/training/grpo/environmental.py scripts/hwe_rl/configs/stage3_env_grpo_gptoss20b_hwe_rtl.yaml \
+#     --model_name_or_path=/outputs/hwe-rl-stage2-dpo-gptoss20b/checkpoint-final
+#
+# Switch sandbox_backend from "bubblewrap" (Nebius local CPU cores) to "modal" (serverless EDA farm) once Modal is active!
+
+# --- Model (start from merged Stage 2 DPO / Stage 1 SFT checkpoint) ---
+model_name_or_path: unsloth/gpt-oss-20b-BF16
+attn_implementation: flash_attention_4
+reset_sinks: false
+chat_template: jinja-templates/gpt-oss/gpt-oss-harmony.jinja
+force_chat_template: true
+
+# --- Parallelism (4 train GPUs: pure DP=4, ZeRO-2) ---
+expert_parallel_size: 1
+fsdp_reshard_after_forward: false
+
+# --- LoRA (r=64, attention + MoE experts, auto-merged for serving) ---
+use_peft: true
+lora_r: 64
+lora_alpha: 128
+lora_target_modules:
+  - q_proj
+  - k_proj
+  - v_proj
+  - o_proj
+  - gate_up_proj
+  - down_proj
+lora_modules_to_save:
+  - embed_tokens
+  - lm_head
+merge_expert_lora_on_save: true
+
+# --- Environment (HweRtlEnvironment registered as "hwe_rtl") ---
+environment_type: hwe_rtl
+max_turns: 10
+environment_kwargs:
+  verification_level: lint_cosim      # ramp: "lint" (smoke) -> "lint_cosim" -> "full" (formal + FPGA PnR)
+  harness_root: /opt/hwe-harness
+  sandbox_backend: bubblewrap         # switch to "modal" + sandbox_options: {image: ..., cpu: 8, memory_mb: 16384}
+  command_timeout: 90.0
+  grade_timeout: 240.0
+  reasoning_effort: medium
+  max_length_cutoff_recoveries: 2
+  tool_error_penalty: 0.05
+
+# --- Rewards ---
+rewards:
+  - source: environment
+
+# --- Ray Workers ---
+rollout_actor_budget: 64
+max_concurrent_rollouts: 32
+
+# --- vLLM Servers ---
+rollout_server_configs:
+  - url: "http://localhost:8000"
+    group_port: 51216
+  - url: "http://localhost:8001"
+    group_port: 51217
+rollout_connection_timeout: 180.0
+request_timeout: 450.0
+max_retries: 1
+episode_timeout: 1500
+
+# --- Rollout Generation ---
+rollout_temperature: 1.0
+rollout_top_p: 1.0
+rollout_stop_tokens: ["<|call|>"]
+rollout_max_tokens: 16384
+rollout_max_answer_tokens: 6144
+rollout_max_episode_tokens: 65536
+rollout_reasoning_end_token: "<|end|><|start|>assistant<|channel|>final<|message|>"
+
+# --- Prefetch ---
+enable_prefetch: true
+
+# --- Dataset (HWE-RL optimize + broken-log repair tasks) ---
+dataset:
+  - scarionn/hwe-rl-halo-env-rl
+context_fields:
+  - rtl_files_json
+  - task_mode
+  - parent_fitness
+  - task_id
+
+# --- Sequence Lengths ---
+max_prompt_length: null
+
+# --- GRPO / DAPO Objective ---
+num_generations: 8
+use_chunked_grpo_logprobs: true
+loss_type: dapo
+beta: 0.0
+num_iterations: 1
+epsilon: 0.2
+isr_geo_band_min: 0.95
+isr_geo_band_max: 1.05
+isr_veto_min: 1.0e-4
+isr_opsm_delta: 0.05
+skip_update_masked_frac: 0.4
+early_stop_on_skipped_updates: true
+scale_rewards_std_floor: 0.15
+routing_replay: rollout
+num_generations_eval: 1
+scale_rewards: batch
+drop_degenerate_groups: true
+balance_token_mass: true
+top_entropy_quantile: 1.0
+mask_truncated_completions: false
+
+# --- Training ---
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+eval_rollout_batch_size: 32
+gradient_accumulation_steps: 16       # DP=4 x 16 = 64 episodes/step (8 groups of 8)
+max_steps: 200
+learning_rate: 3.0e-06
+lr_scheduler_type: cosine
+warmup_steps: 10
+seed: 42
+data_seed: 42
+
+# --- Optimization ---
+moe_balancing: none
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+fp32_grad_reduce: true
+
+# --- Output & Eval ---
+output_dir: /outputs/hwe-rl-stage3-env-grpo-gptoss20b
+save_steps: 15
+save_total_limit: 5
+eval_strategy: steps
+eval_steps: 25
+eval_on_start: true
+logging_steps: 1
+logging_first_step: true
+report_to: ["none"]

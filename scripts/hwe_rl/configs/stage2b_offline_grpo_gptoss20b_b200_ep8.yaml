@@ -1,0 +1,77 @@
+# Stage 2b Offline GRPO — openai/gpt-oss-20b directly on all 3 parallel slots per round with continuous RLVR rewards.
+# Alternative or follow-on to Stage 2 DPO: uses every group's exact relative advantages across all 3 siblings at once.
+#
+# Launch on 8x B200/B300 (Blackwell):
+#   torchrun --nproc_per_node=8 scripts/training/grpo/offline.py \
+#     scripts/hwe_rl/configs/stage2b_offline_grpo_gptoss20b_b200_ep8.yaml \
+#     --model_name_or_path=/outputs/hwe-rl-stage1-sft-gptoss20b/checkpoint-final
+
+# --- Model ---
+model_name_or_path: unsloth/gpt-oss-20b-BF16
+attn_implementation: flash_attention_4
+reset_sinks: false
+model_init_kwargs:
+  output_router_logits: true
+moe_balancing: none
+
+# --- Parallelism ---
+expert_parallel_size: 8
+fp32_router: true
+
+# --- Dataset ---
+dataset:
+  - scarionn/hwe-rl-halo-offline-grpo
+chat_template: jinja-templates/gpt-oss/gpt-oss-harmony.jinja
+force_chat_template: true
+
+# --- Offline GRPO Hyperparameters ---
+loss_type: dapo
+initial_min_log_prob: -0.5
+
+# --- Training ---
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+num_train_epochs: 2.0
+gradient_accumulation_steps: 4
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+learning_rate: 3.0e-06
+weight_decay: 0.01
+lr_scheduler_type: cosine
+warmup_steps: 10
+seed: 42
+data_seed: 42
+
+# --- Sequence Lengths ---
+max_prompt_length: 22000
+max_completion_length: 10000
+
+# --- PEFT ---
+use_peft: true
+lora_r: 64
+lora_alpha: 128
+lora_target_modules:
+  - q_proj
+  - k_proj
+  - v_proj
+  - o_proj
+  - gate_up_proj
+  - down_proj
+merge_expert_lora_on_save: true
+
+# --- Output ---
+output_dir: /outputs/hwe-rl-stage2b-offline-grpo-gptoss20b
+save_strategy: steps
+save_steps: 25
+eval_strategy: steps
+eval_steps: 25
+save_total_limit: 3
+save_only_model: true
+logging_steps: 1
+logging_first_step: true
+report_to: none
+generate_eval_examples: false
+dataloader_num_workers: 2
+remove_unused_columns: false
+dataloader_drop_last: true

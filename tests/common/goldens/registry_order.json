@@ -1000,6 +1000,7 @@
   "native_combined",
   "mcp",
   "swe",
+  "hwe_rtl",
   "qa_search",
   "code_contests",
   "codeforces",

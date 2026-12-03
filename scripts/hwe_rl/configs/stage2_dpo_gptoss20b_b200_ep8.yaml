@@ -1,0 +1,71 @@
+# Stage 2 DPO — openai/gpt-oss-20b on HWE-RL 3-slot parallel hardware preference pairs.
+# Starts from the merged Stage 1 SFT checkpoint (override --model_name_or_path=<stage1_ckpt>).
+# PEFT LoRA acts as implicit reference (no second 20B reference model in VRAM).
+#
+# Launch on 8x B200/B300 (Blackwell):
+#   torchrun --nproc_per_node=8 scripts/training/preference/dpo.py \
+#     scripts/hwe_rl/configs/stage2_dpo_gptoss20b_b200_ep8.yaml \
+#     --model_name_or_path=/outputs/hwe-rl-stage1-sft-gptoss20b/checkpoint-final
+
+# --- Model ---
+model_name_or_path: unsloth/gpt-oss-20b-BF16
+model_init_kwargs:
+  router_aux_loss_coef: 0.001
+attn_implementation: flash_attention_4
+reset_sinks: false                    # matches Stage 1 Blackwell SFT & Stage 3 Online Env GRPO
+
+# --- Parallelism ---
+expert_parallel_size: 8
+
+# --- Dataset (swap to scarionn/hwe-rl-halo-dpo-code-gold for pure verified RTL diff pairs) ---
+dataset: scarionn/hwe-rl-halo-dpo
+chat_template: jinja-templates/gpt-oss/gpt-oss-harmony.jinja
+force_chat_template: true
+
+# --- DPO Hyperparameters ---
+beta: 0.1
+loss_type: sigmoid
+
+# --- Training ---
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+num_train_epochs: 2
+gradient_accumulation_steps: 4        # 8 GPUs x 1 x 4 = 32 preference pairs/step
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+learning_rate: 5.0e-06
+lr_scheduler_type: cosine
+warmup_steps: 15
+weight_decay: 0.01
+max_grad_norm: 1.0
+seed: 42
+data_seed: 42
+
+# --- Sequence Lengths (all prepared rows budgeted <= 28K tokens so zero completions truncate) ---
+max_length: 32768
+generate_eval_examples: false
+
+# --- PEFT (implicit reference via adapter disable) ---
+use_peft: true
+lora_r: 64
+lora_alpha: 128
+lora_dropout: 0.0
+lora_target_modules:
+  - q_proj
+  - k_proj
+  - v_proj
+  - o_proj
+
+# --- Output ---
+output_dir: /outputs/hwe-rl-stage2-dpo-gptoss20b
+save_strategy: steps
+save_steps: 50
+eval_strategy: steps
+eval_steps: 50
+save_total_limit: 3
+save_only_model: true
+logging_steps: 1
+logging_first_step: true
+report_to: none
+dataloader_num_workers: 2

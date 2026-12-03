@@ -14,6 +14,7 @@ from halo.environments.protocols.mcp import build_mcp_environment
 from halo.environments.protocols.native_tool_use import NativeToolUseEnvironment
 from halo.environments.protocols.react import build_react_math_environment, build_react_search_environment
 from halo.environments.tasks.coding.code_contests import CodeContestsEnvironment
+from halo.environments.tasks.coding.hwe_rtl import HweRtlEnvironment
 from halo.environments.tasks.coding.swe import SweEnvironment
 from halo.environments.tasks.qa import ExamQAEnvironment, build_qa_search_environment
 from halo.environments.tools.definitions import NativeToolRegistry
@@ -129,6 +130,7 @@ def _register_builtins():
 
     register_environment("mcp", lambda c: build_mcp_environment(**c))
     register_environment("swe", lambda c: SweEnvironment(**c))
+    register_environment("hwe_rtl", lambda c: HweRtlEnvironment(**c))
 
     register_environment("qa_search", lambda c: build_qa_search_environment(**c))
     # One environment; only the default output_comparison differs.
