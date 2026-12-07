@@ -42,14 +42,14 @@ merge_expert_lora_on_save: true
 
 # --- Environment (HweRtlEnvironment registered as "hwe_rtl") ---
 environment_type: hwe_rtl
-max_turns: 16
+max_turns: 12
 environment_kwargs:
   verification_level: lint_cosim      # ramp: "lint" (smoke) -> "lint_cosim" -> "full" (formal + FPGA PnR)
   harness_root: /opt/hwe-harness
   sandbox_backend: bubblewrap         # switch to "modal" + sandbox_options: {image: ..., cpu: 8, memory_mb: 16384}
   command_timeout: 90.0
   grade_timeout: 240.0
-  reasoning_effort: medium
+  reasoning_effort: low
   max_length_cutoff_recoveries: 2
   tool_error_penalty: 0.05
 
@@ -78,7 +78,7 @@ rollout_top_p: 1.0
 rollout_stop_tokens: ["<|call|>"]
 rollout_max_tokens: 16384
 rollout_max_answer_tokens: 6144
-rollout_max_episode_tokens: 65536
+rollout_max_episode_tokens: 32768
 rollout_reasoning_end_token: "<|end|><|start|>assistant<|channel|>final<|message|>"
 
 # --- Prefetch ---
