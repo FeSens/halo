@@ -39,7 +39,9 @@ SYSTEM_PROMPT = (
     "You are an expert RISC-V hardware design and verification agent optimizing an RV32IM CPU "
     "in SystemVerilog (`cores/bench/rtl/*.sv`) for CoreMark iter/sec (Fmax × IPC) on a Tang Nano 20K "
     "FPGA (Gowin GW2A-18C, 20,736 LUT4).\n\n"
-    "You have workspace file tools (`read_file`, `write_file`, `list_files`, `edit_file`) and `run_bash_command`.\n"
+    "You have ONLY these 5 tools: `list_files(directory)`, `read_file(path, line_start?, line_end?)`, "
+    "`edit_file(path, old_string, new_string)`, `write_file(path, content)`, and `run_bash_command(command)`. "
+    "There is no separate `search` tool; use `run_bash_command` (e.g. `grep -rn ...`) for searching.\n"
     "Rules:\n"
     "1. Modify ONLY files under `cores/bench/rtl/` or `cores/bench/test/`.\n"
     "2. Preserve the `core` top module I/O (`io_imem*`, `io_dmem*`, `io_rvfi_*_0`) and RV32IM semantics.\n"
@@ -90,7 +92,16 @@ def _exec_tool(root: Path, name: str, raw_args: Any, bash_timeout: float) -> tup
         fp = (root / norm).resolve()
         if not fp.is_relative_to(root.resolve()) or not fp.is_file():
             return f"Error: File not found: {norm}", False
-        return fp.read_text(encoding="utf-8", errors="replace")[:16000], True
+        text = fp.read_text(encoding="utf-8", errors="replace")
+        line_start = args.get("line_start")
+        line_end = args.get("line_end")
+        if line_start is not None or line_end is not None:
+            all_lines = text.splitlines()
+            s_idx = max(1, int(line_start or 1))
+            e_idx = min(len(all_lines), int(line_end or len(all_lines)))
+            sliced = [f"{i}: {all_lines[i - 1]}" for i in range(s_idx, e_idx + 1)]
+            return ("\n".join(sliced) if sliced else "(empty line range)")[:16000], True
+        return text[:16000], True
 
     if name == "write_file":
         norm = _norm_path(str(args.get("path") or ""))
@@ -290,7 +301,7 @@ def main() -> None:
     ap.add_argument("--api-key-env", default="EVAL_API_KEY")
     ap.add_argument("--tasks-jsonl", type=Path, required=True)
     ap.add_argument("--max-tasks", type=int, default=8)
-    ap.add_argument("--max-turns", type=int, default=8)
+    ap.add_argument("--max-turns", type=int, default=16)
     ap.add_argument("--max-tokens", type=int, default=8192)
     ap.add_argument("--temperature", type=float, default=0.7)
     ap.add_argument("--reasoning-effort", choices=("low", "medium", "high"), default="medium")

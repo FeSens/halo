@@ -14,6 +14,7 @@ from halo.environments.tasks.coding.hwe_rtl import (
     HweRtlEnvironment,
     _edit_session_file,
     _fitness_gain_to_objective,
+    _read_session_file,
 )
 
 
@@ -80,8 +81,12 @@ def test_hwe_rtl_materializes_edits_and_grades_lint() -> None:
     try:
         res = _edit_session_file("rtl/alu.sv", "module alu; endmodule", "module alu; logic x; endmodule")
         assert res.startswith("ok:")
+        sliced = _read_session_file("rtl/alu.sv", line_start=1, line_end=1)
+        assert sliced == "1: module alu; logic x; endmodule"
         bad = _edit_session_file("tools/orchestrator.py", "a", "b")
         assert bad.startswith("error:")
+        esc = _edit_session_file("cores/bench/rtl/../../etc/passwd", "a", "b")
+        assert esc.startswith("error:")
     finally:
         _ACTIVE_RTL_SESSION.reset(tok)
 

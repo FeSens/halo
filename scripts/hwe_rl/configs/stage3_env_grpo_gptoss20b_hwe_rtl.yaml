@@ -42,7 +42,7 @@ merge_expert_lora_on_save: true
 
 # --- Environment (HweRtlEnvironment registered as "hwe_rtl") ---
 environment_type: hwe_rtl
-max_turns: 10
+max_turns: 16
 environment_kwargs:
   verification_level: lint_cosim      # ramp: "lint" (smoke) -> "lint_cosim" -> "full" (formal + FPGA PnR)
   harness_root: /opt/hwe-harness

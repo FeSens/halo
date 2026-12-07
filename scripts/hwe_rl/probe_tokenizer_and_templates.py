@@ -30,10 +30,14 @@ HWE_ENV_TOOLS = [
         "type": "function",
         "function": {
             "name": "read_file",
-            "description": "Read the contents of a workspace file.",
+            "description": "Read the contents of a workspace file (optionally a 1-indexed line range).",
             "parameters": {
                 "type": "object",
-                "properties": {"path": {"type": "string", "description": "Relative path of the file to read"}},
+                "properties": {
+                    "path": {"type": "string", "description": "Relative path of the file to read"},
+                    "line_start": {"type": "integer", "description": "Optional 1-based start line"},
+                    "line_end": {"type": "integer", "description": "Optional 1-based inclusive end line"},
+                },
                 "required": ["path"],
             },
         },

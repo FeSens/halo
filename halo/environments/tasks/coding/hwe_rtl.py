@@ -17,8 +17,9 @@ from halo.environments.episodes.messages import EnvStep, Trajectory
 from halo.environments.protocols.native_tool_use import NativeToolUseEnvironment
 from halo.environments.sandbox.base import SandboxExecutor, SandboxSession
 from halo.environments.sandbox.factory import build_sandbox, warn_if_unisolated
+from halo.environments.sandbox.results import SandboxInfraError
 from halo.environments.tools.definitions import NativeTool, NativeToolRegistry, ToolParameter
-from halo.environments.tools.toolsets import build_session_bash_tools, build_session_file_tools
+from halo.environments.tools.toolsets import build_session_bash_tools
 
 logger = logging.getLogger(__name__)
 
@@ -49,14 +50,19 @@ def _normalize_rtl_path(path: str) -> str:
 
 def _is_allowed_rtl_write(path: str) -> bool:
     norm = _normalize_rtl_path(path)
-    return any(norm == p or norm.startswith(p) for p in ALLOWED_WRITE_PREFIXES)
+    return ".." not in norm.split("/") and any(norm == p or norm.startswith(p) for p in ALLOWED_WRITE_PREFIXES)
+
+
+def _require_rtl_session() -> SandboxSession:
+    session = _ACTIVE_RTL_SESSION.get()
+    if session is None:
+        raise SandboxInfraError("no active sandbox session for this episode")
+    return session
 
 
 def _edit_session_file(path: str, old_string: str, new_string: str, replace_all: bool = False) -> str:
     """Apply an exact string replacement inside the active episode's RTL workspace."""
-    session = _ACTIVE_RTL_SESSION.get()
-    if session is None:
-        return "error: no active sandbox session"
+    session = _require_rtl_session()
     norm = _normalize_rtl_path(path)
     if not _is_allowed_rtl_write(norm):
         return f"error: writing outside allowed RTL/test paths is forbidden ({norm!r})"
@@ -72,8 +78,74 @@ def _edit_session_file(path: str, old_string: str, new_string: str, replace_all:
     return f"ok: edited {norm} ({len(updated)} chars)"
 
 
-def _build_rtl_edit_tools() -> NativeToolRegistry:
+def _read_session_file(path: str, line_start: int | None = None, line_end: int | None = None) -> str:
+    """Read a workspace file, optionally slicing a 1-indexed line range."""
+    session = _require_rtl_session()
+    norm = _normalize_rtl_path(path)
+    content = session.read_file(norm)
+    if content is None:
+        return f"Error: File not found: {norm}"
+    if line_start is not None or line_end is not None:
+        lines = content.splitlines()
+        s_idx = max(1, int(line_start or 1))
+        e_idx = min(len(lines), int(line_end or len(lines)))
+        return "\n".join(f"{i}: {lines[i - 1]}" for i in range(s_idx, e_idx + 1)) or "(empty line range)"
+    return content
+
+
+def _write_session_file(path: str, content: str) -> str:
+    """Write an RTL or test file inside the workspace allowlist."""
+    session = _require_rtl_session()
+    norm = _normalize_rtl_path(path)
+    if not _is_allowed_rtl_write(norm):
+        return f"error: writing outside allowed RTL/test paths is forbidden ({norm!r})"
+    session.write_file(norm, content)
+    return f"Successfully wrote {len(content)} bytes to {norm}"
+
+
+def _list_session_files(directory: str = "") -> str:
+    """List workspace files optionally filtered by a path prefix."""
+    session = _require_rtl_session()
+    prefix = _normalize_rtl_path(directory) if directory else ""
+    names = [f for f in session.list_files() if f.startswith(prefix)]
+    return "\n".join(names) if names else "No files found"
+
+
+def _build_rtl_file_and_edit_tools() -> NativeToolRegistry:
     registry = NativeToolRegistry()
+    registry.register(
+        NativeTool(
+            name="read_file",
+            description="Read a workspace file (optionally a 1-indexed line range via line_start and line_end).",
+            parameters=[
+                ToolParameter(name="path", type="string", description="Workspace-relative path to read."),
+                ToolParameter(name="line_start", type="integer", description="Optional 1-based start line.", required=False),
+                ToolParameter(name="line_end", type="integer", description="Optional 1-based inclusive end line.", required=False),
+            ],
+            handler=_read_session_file,
+        )
+    )
+    registry.register(
+        NativeTool(
+            name="write_file",
+            description="Write a SystemVerilog RTL or test file under cores/bench/rtl/ or cores/bench/test/.",
+            parameters=[
+                ToolParameter(name="path", type="string", description="Workspace-relative path to write."),
+                ToolParameter(name="content", type="string", description="Complete file content to write."),
+            ],
+            handler=_write_session_file,
+        )
+    )
+    registry.register(
+        NativeTool(
+            name="list_files",
+            description="List files in the workspace (optionally filtered by a path prefix).",
+            parameters=[
+                ToolParameter(name="directory", type="string", description="Path prefix to filter by.", required=False),
+            ],
+            handler=_list_session_files,
+        )
+    )
     registry.register(
         NativeTool(
             name="edit_file",
@@ -110,7 +182,9 @@ class HweRtlEnvironment(NativeToolUseEnvironment):
         "You are an expert RISC-V hardware design and verification agent optimizing an RV32IM CPU "
         "in SystemVerilog (`cores/bench/rtl/*.sv`) for CoreMark iter/sec (Fmax × IPC) on a Tang Nano 20K "
         "FPGA (Gowin GW2A-18C, 20,736 LUT4).\n\n"
-        "You have workspace file tools (`read_file`, `write_file`, `list_files`, `edit_file`) and `run_bash_command`.\n"
+        "You have ONLY these 5 tools: `list_files(directory)`, `read_file(path, line_start?, line_end?)`, "
+        "`edit_file(path, old_string, new_string)`, `write_file(path, content)`, and `run_bash_command(command)`. "
+        "There is no separate `search` tool; use `run_bash_command` (e.g. `grep -rn ...`) for searching.\n"
         "Rules:\n"
         "1. Modify ONLY files under `cores/bench/rtl/` or `cores/bench/test/`.\n"
         "2. Preserve the `core` top module I/O (`io_imem*`, `io_dmem*`, `io_rvfi_*_0`) and RV32IM semantics.\n"
@@ -147,8 +221,7 @@ class HweRtlEnvironment(NativeToolUseEnvironment):
         self._initial_files: dict[int, dict[str, str]] = {}
 
         registry = NativeToolRegistry.combine(
-            build_session_file_tools(_ACTIVE_RTL_SESSION.get),
-            _build_rtl_edit_tools(),
+            _build_rtl_file_and_edit_tools(),
             build_session_bash_tools(_ACTIVE_RTL_SESSION.get, timeout=command_timeout),
         )
         super().__init__(

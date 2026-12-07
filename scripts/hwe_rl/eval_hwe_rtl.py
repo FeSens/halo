@@ -156,6 +156,106 @@ def call_openai_chat(
     )["content"]
 
 
+def _apply_context_hunks(td_path: Path, diff_text: str) -> tuple[bool, str]:
+    """Deterministic exact-context applier for bare-`@@` / Codex-style unified diffs.
+
+    Only applies when every hunk matches a unique contiguous block in the target file under `rtl/`.
+    """
+    lines = diff_text.splitlines()
+    sections: list[tuple[str, list[list[str]]]] = []
+    cur_file: str | None = None
+    cur_hunks: list[list[str]] = []
+    cur_hunk: list[str] | None = None
+
+    for ln in lines:
+        if ln.startswith("diff --git "):
+            if cur_file and cur_hunk is not None:
+                cur_hunks.append(cur_hunk)
+                cur_hunk = None
+            if cur_file and cur_hunks:
+                sections.append((cur_file, cur_hunks))
+            m = re.match(r"^diff --git a/(\S+) b/(\S+)", ln)
+            cur_file = m.group(2) if m else None
+            cur_hunks = []
+        elif ln.startswith("+++ "):
+            path_part = ln[4:].strip().split("\t", 1)[0]
+            if path_part.startswith("b/"):
+                path_part = path_part[2:]
+            if path_part.startswith("cores/bench/rtl/"):
+                path_part = path_part.replace("cores/bench/rtl/", "rtl/", 1)
+            if cur_file is None or path_part != "/dev/null":
+                cur_file = path_part
+        elif ln.startswith(("--- ", "index ", "new file mode", "deleted file mode")):
+            continue
+        elif ln.startswith("@@"):
+            if cur_hunk is not None:
+                cur_hunks.append(cur_hunk)
+            cur_hunk = []
+        elif cur_hunk is not None:
+            if ln.startswith("\\ No newline"):
+                continue
+            cur_hunk.append(ln)
+
+    if cur_file and cur_hunk is not None:
+        cur_hunks.append(cur_hunk)
+    if cur_file and cur_hunks:
+        sections.append((cur_file, cur_hunks))
+
+    if not sections:
+        return False, "no_parseable_hunks"
+
+    staged: dict[Path, list[str]] = {}
+    for rel, hunks in sections:
+        if not rel.startswith("rtl/") or ".." in rel.split("/"):
+            return False, f"disallowed_path:{rel}"
+        fp = (td_path / rel).resolve()
+        if not fp.is_relative_to(td_path.resolve()):
+            return False, f"path_escape:{rel}"
+        file_lines = staged.get(fp)
+        if file_lines is None:
+            file_lines = fp.read_text(encoding="utf-8", errors="replace").splitlines() if fp.exists() else []
+        for h_idx, h in enumerate(hunks):
+            old_blk: list[str] = []
+            new_blk: list[str] = []
+            for ln in h:
+                if ln.startswith("+"):
+                    new_blk.append(ln[1:])
+                elif ln.startswith("-"):
+                    old_blk.append(ln[1:])
+                elif ln.startswith(" "):
+                    old_blk.append(ln[1:])
+                    new_blk.append(ln[1:])
+                elif ln == "":
+                    old_blk.append("")
+                    new_blk.append("")
+                else:
+                    return False, f"malformed_hunk_line:{rel}:{h_idx}"
+            if not old_blk:
+                if not file_lines:
+                    file_lines = list(new_blk)
+                    continue
+                return False, f"empty_context:{rel}:{h_idx}"
+            n = len(old_blk)
+            matches = [i for i in range(len(file_lines) - n + 1) if file_lines[i : i + n] == old_blk]
+            if not matches:
+                old_norm = [s.rstrip() for s in old_blk]
+                matches = [
+                    i
+                    for i in range(len(file_lines) - n + 1)
+                    if [s.rstrip() for s in file_lines[i : i + n]] == old_norm
+                ]
+            if len(matches) != 1:
+                return False, f"hunk_match_count={len(matches)}:{rel}:{h_idx}"
+            pos = matches[0]
+            file_lines = file_lines[:pos] + new_blk + file_lines[pos + n :]
+        staged[fp] = file_lines
+
+    for fp, flines in staged.items():
+        fp.parent.mkdir(parents=True, exist_ok=True)
+        fp.write_text("\n".join(flines) + "\n", encoding="utf-8")
+    return True, "ok"
+
+
 def verify_candidate_diff(
     rtl_files: dict[str, str],
     diff_text: str,
@@ -166,6 +266,7 @@ def verify_candidate_diff(
     result: dict[str, Any] = {
         "has_diff": bool(diff_text.strip()),
         "allowlist_ok": False,
+        "strict_git_apply": False,
         "diff_applies": False,
         "rtl_changed": False,
         "lint_checked": False,
@@ -200,10 +301,15 @@ def verify_candidate_diff(
             capture_output=True,
             text=True,
         )
-        if ap.returncode != 0:
-            result["error"] = f"git_apply_failed: {ap.stderr.strip()[:200]}"
-            return result
-        result["diff_applies"] = True
+        if ap.returncode == 0:
+            result["strict_git_apply"] = True
+            result["diff_applies"] = True
+        else:
+            ok_ctx, ctx_reason = _apply_context_hunks(td_path, diff_text)
+            if not ok_ctx:
+                result["error"] = f"git_apply_failed: {ap.stderr.strip()[:160]} | ctx={ctx_reason}"
+                return result
+            result["diff_applies"] = True
 
         # Verify at least one .sv file changed
         changed = False
@@ -333,6 +439,7 @@ def eval_one_task(
             "reasoning_chars": 0,
             "content_chars": 0,
             "diff_applies": False,
+            "strict_git_apply": False,
             "lint_passed": False,
             "formal_passed": False,
             "cosim_passed": False,
@@ -440,6 +547,7 @@ def main() -> None:
         s_summary = {
             "seed": seed,
             "n_tasks": len(recs),
+            "strict_git_apply_rate": round(sum(r.get("strict_git_apply", False) for r in recs) / n, 4),
             "diff_apply_rate": round(sum(r["diff_applies"] for r in recs) / n, 4),
             "lint_pass_rate": round(sum(r["lint_passed"] for r in recs) / n, 4),
             "formal_pass_rate": round(sum(r["formal_passed"] for r in recs) / n, 4),
@@ -469,6 +577,7 @@ def main() -> None:
         "reasoning_effort": args.reasoning_effort,
         "n_tasks": len(selected),
         "repeats": len(seeds),
+        "mean_strict_git_apply_rate": round(statistics.fmean(x["strict_git_apply_rate"] for x in per_seed_summaries), 4),
         "mean_diff_apply_rate": round(statistics.fmean(x["diff_apply_rate"] for x in per_seed_summaries), 4),
         "mean_lint_pass_rate": round(statistics.fmean(x["lint_pass_rate"] for x in per_seed_summaries), 4),
         "mean_length_trunc_rate": round(statistics.fmean(x["length_trunc_rate"] for x in per_seed_summaries), 4),
