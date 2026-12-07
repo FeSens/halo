@@ -2,13 +2,13 @@
 """Upload Halo-formatted HWE-RL dataset splits to private HuggingFace Hub dataset repos.
 
 Creates private repos by default (required while working during the Halo Competition;
-flip to public only before final submission on Dec 10, 11:59 PM CET).
+flip to public only before final submission).
 
 Split hygiene:
-  - Training repos (`hwe-rl-halo-sft`, `hwe-rl-halo-dpo`, `hwe-rl-halo-dpo-code-gold`,
-    `hwe-rl-halo-offline-grpo`, `hwe-rl-halo-env-rl`) receive ONLY `train.jsonl` and
-    `validation.jsonl` so Halo trainers evaluate strictly on `validation` (Halo prefers
-    a `test` split over `validation` when both exist).
+  - Training repos (`hwe-rl-halo-sft`, `hwe-rl-halo-oss-hw-sft`, `hwe-rl-halo-dpo`,
+    `hwe-rl-halo-dpo-code-gold`, `hwe-rl-halo-offline-grpo`, `hwe-rl-halo-env-rl`) receive
+    ONLY `train.jsonl` and `validation.jsonl` so Halo trainers evaluate strictly on
+    `validation` (Halo prefers a `test` split over `validation` when both exist).
   - All held-out `test.jsonl` splits are uploaded to a separate blind-evaluation repo
     (`<namespace>/hwe-rl-halo-eval`) used exclusively for final scoring.
 
@@ -27,6 +27,7 @@ from huggingface_hub import HfApi
 
 SUBSETS = [
     ("sft", "hwe-rl-halo-sft", "Multi-skill SFT (RTL diffs, hypotheses, Scribe lessons, agent trajectories)"),
+    ("oss_hw_sft", "hwe-rl-halo-oss-hw-sft", "Open-source hardware repo commit SFT across 30 iconic RTL repos (VexRiscv, LiteX, Ibex, CVA6, Rocket-Chip, BOOM, etc.)"),
     ("dpo", "hwe-rl-halo-dpo", "3-slot parallel hardware preference pairs (RTL code gold + hypotheses + scribe)"),
     ("dpo_code_gold", "hwe-rl-halo-dpo-code-gold", "Pure Tier-1 V2 verified RTL unified-diff preference pairs"),
     ("offline_grpo", "hwe-rl-halo-offline-grpo", "3-slot parallel round rollout groups with continuous hardware RLVR rewards"),
@@ -58,7 +59,7 @@ def main() -> None:
     ap.add_argument("--namespace", required=True, help="HF username or org (e.g. scarionn).")
     ap.add_argument("--halo-data-dir", type=Path, default=Path("../hwe-rl/halo_formatted"))
     ap.add_argument("--public", action="store_true", help="Make repos public (default: private while working).")
-    ap.add_argument("--subsets", default="sft,dpo,dpo_code_gold,offline_grpo,env_rl")
+    ap.add_argument("--subsets", default="sft,oss_hw_sft,dpo,dpo_code_gold,offline_grpo,env_rl")
     ap.add_argument("--skip-eval-repo", action="store_true", help="Skip uploading held-out test splits to hwe-rl-halo-eval.")
     args = ap.parse_args()
 

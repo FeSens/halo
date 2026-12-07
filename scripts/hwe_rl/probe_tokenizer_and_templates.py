@@ -163,34 +163,35 @@ def main() -> None:
 
     report: dict[str, Any] = {"model": args.model, "special_tokens": special_check, "splits": {}}
 
-    # 1. SFT audit
-    for sp in ("train", "validation"):
-        p = args.halo_data_dir / "sft" / f"{sp}.jsonl"
-        if not p.exists():
-            continue
-        rows = _load_jsonl(p, args.max_rows_per_split)
-        lens: list[int] = []
-        missing_marker = 0
-        render_errors = 0
-        for r in rows:
-            msgs = json.loads(r["prompt"]) if isinstance(r["prompt"], str) else r["prompt"]
-            tools = json.loads(r["tools"]) if isinstance(r.get("tools"), str) else r.get("tools")
-            try:
-                kw = {"tools": tools} if tools else {}
-                text = tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=False, **kw)
-                if marker not in text:
-                    missing_marker += 1
-                ids = tok.encode(text, add_special_tokens=False)
-                lens.append(len(ids))
-            except Exception:
-                render_errors += 1
-        stats = {
-            **summarize_lengths(lens, 32768),
-            "missing_assistant_marker": missing_marker,
-            "render_errors": render_errors,
-        }
-        report["splits"][f"sft/{sp}"] = stats
-        print(f"  sft/{sp}: {json.dumps(stats)}")
+    # 1. SFT & OSS HW SFT audit
+    for subset in ("sft", "oss_hw_sft"):
+        for sp in ("train", "validation"):
+            p = args.halo_data_dir / subset / f"{sp}.jsonl"
+            if not p.exists():
+                continue
+            rows = _load_jsonl(p, args.max_rows_per_split)
+            lens: list[int] = []
+            missing_marker = 0
+            render_errors = 0
+            for r in rows:
+                msgs = json.loads(r["prompt"]) if isinstance(r["prompt"], str) else r["prompt"]
+                tools = json.loads(r["tools"]) if isinstance(r.get("tools"), str) else r.get("tools")
+                try:
+                    kw = {"tools": tools} if tools else {}
+                    text = tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=False, **kw)
+                    if marker not in text:
+                        missing_marker += 1
+                    ids = tok.encode(text, add_special_tokens=False)
+                    lens.append(len(ids))
+                except Exception:
+                    render_errors += 1
+            stats = {
+                **summarize_lengths(lens, 32768),
+                "missing_assistant_marker": missing_marker,
+                "render_errors": render_errors,
+            }
+            report["splits"][f"{subset}/{sp}"] = stats
+            print(f"  {subset}/{sp}: {json.dumps(stats)}")
 
     # 2. DPO & dpo_code_gold audit
     for subset in ("dpo", "dpo_code_gold"):
