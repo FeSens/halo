@@ -43,9 +43,9 @@ warmup_steps: 10
 seed: 42
 data_seed: 42
 
-# --- Sequence Lengths ---
-max_prompt_length: 22000
-max_completion_length: 10000
+# --- Sequence Lengths (tuned from probe_tokenizer_report.json: p95 prompt=27.4k, p99 comp=11.6k) ---
+max_prompt_length: 28000
+max_completion_length: 12000
 
 # --- PEFT ---
 use_peft: true
