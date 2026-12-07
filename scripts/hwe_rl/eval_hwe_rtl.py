@@ -80,25 +80,32 @@ def check_diff_allowlist(diff_text: str) -> bool:
     return True
 
 
-def call_openai_chat(
+def call_openai_chat_full(
     *,
     base_url: str,
     api_key: str,
     model: str,
-    messages: list[dict[str, str]],
+    messages: list[dict[str, Any]],
     seed: int,
     temperature: float,
     max_tokens: int,
     timeout: float,
-) -> str:
+    reasoning_effort: str | None = None,
+    tools: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     url = base_url.rstrip("/") + "/chat/completions"
-    payload = {
+    payload: dict[str, Any] = {
         "model": model,
         "messages": messages,
         "seed": seed,
         "temperature": temperature,
         "max_tokens": max_tokens,
     }
+    if reasoning_effort:
+        payload["reasoning_effort"] = reasoning_effort
+    if tools:
+        payload["tools"] = tools
+        payload["tool_choice"] = "auto"
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
         url,
@@ -113,7 +120,40 @@ def call_openai_chat(
         body = json.loads(resp.read().decode("utf-8"))
     choice = (body.get("choices") or [{}])[0]
     msg = choice.get("message") or {}
-    return msg.get("content") or ""
+    usage = body.get("usage") or {}
+    return {
+        "content": msg.get("content") or "",
+        "reasoning": msg.get("reasoning_content") or msg.get("reasoning") or "",
+        "tool_calls": msg.get("tool_calls") or [],
+        "finish_reason": choice.get("finish_reason") or "",
+        "prompt_tokens": int(usage.get("prompt_tokens") or 0),
+        "completion_tokens": int(usage.get("completion_tokens") or 0),
+    }
+
+
+def call_openai_chat(
+    *,
+    base_url: str,
+    api_key: str,
+    model: str,
+    messages: list[dict[str, str]],
+    seed: int,
+    temperature: float,
+    max_tokens: int,
+    timeout: float,
+    reasoning_effort: str | None = None,
+) -> str:
+    return call_openai_chat_full(
+        base_url=base_url,
+        api_key=api_key,
+        model=model,
+        messages=messages,
+        seed=seed,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        timeout=timeout,
+        reasoning_effort=reasoning_effort,
+    )["content"]
 
 
 def verify_candidate_diff(
@@ -266,10 +306,11 @@ def eval_one_task(
     harness_root: Path | None,
     run_formal: bool,
     run_cosim: bool,
+    reasoning_effort: str | None = None,
 ) -> dict[str, Any]:
     msgs = build_eval_prompt(task)
     try:
-        reply = call_openai_chat(
+        resp = call_openai_chat_full(
             base_url=base_url,
             api_key=api_key,
             model=model,
@@ -278,6 +319,7 @@ def eval_one_task(
             temperature=temperature,
             max_tokens=max_tokens,
             timeout=timeout,
+            reasoning_effort=reasoning_effort,
         )
     except Exception as exc:
         return {
@@ -285,14 +327,24 @@ def eval_one_task(
             "task_mode": task.get("task_mode", "optimize"),
             "seed": seed,
             "error": f"api_error: {type(exc).__name__}: {exc}",
+            "finish_reason": "error",
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "reasoning_chars": 0,
+            "content_chars": 0,
             "diff_applies": False,
             "lint_passed": False,
+            "formal_passed": False,
+            "cosim_passed": False,
             "score": 0.0,
         }
 
+    reply = resp["content"]
     diff_text = extract_unified_diff(reply)
     rtl_files = json.loads(task["rtl_files_json"])
     ver = verify_candidate_diff(rtl_files, diff_text, harness_root, run_formal, run_cosim)
+    if not ver["has_diff"] and resp["finish_reason"] == "length":
+        ver["error"] = "length_truncated_before_diff"
 
     # Composite verification score in [0, 1]
     score = 0.0
@@ -309,6 +361,11 @@ def eval_one_task(
         "task_id": task["task_id"],
         "task_mode": task.get("task_mode", "optimize"),
         "seed": seed,
+        "finish_reason": resp["finish_reason"],
+        "prompt_tokens": resp["prompt_tokens"],
+        "completion_tokens": resp["completion_tokens"],
+        "reasoning_chars": len(resp["reasoning"]),
+        "content_chars": len(reply),
         **ver,
         "score": score,
     }
@@ -323,6 +380,7 @@ def main() -> None:
     ap.add_argument("--seeds", default="42,43,44", help="Comma-separated evaluation seeds (>= 3 for Halo submission).")
     ap.add_argument("--temperature", type=float, default=0.6)
     ap.add_argument("--max-tokens", type=int, default=6144)
+    ap.add_argument("--reasoning-effort", choices=("low", "medium", "high"), default=None)
     ap.add_argument("--max-tasks", type=int, default=40)
     ap.add_argument("--concurrency", type=int, default=8)
     ap.add_argument("--timeout", type=float, default=240.0)
@@ -340,7 +398,11 @@ def main() -> None:
     selected = repairs[: args.max_tasks // 2] + opts[: max(0, args.max_tasks - len(repairs[: args.max_tasks // 2]))]
     seeds = [int(s.strip()) for s in args.seeds.split(",") if s.strip()]
 
-    print(f"[eval_hwe_rtl] model={args.model} tasks={len(selected)} (repair={sum(t.get('task_mode')=='repair' for t in selected)}) seeds={seeds}")
+    print(
+        f"[eval_hwe_rtl] model={args.model} tasks={len(selected)} "
+        f"(repair={sum(t.get('task_mode')=='repair' for t in selected)}) seeds={seeds} "
+        f"reasoning_effort={args.reasoning_effort}"
+    )
 
     per_seed_summaries = []
     all_records = []
@@ -361,6 +423,7 @@ def main() -> None:
                     harness_root=args.harness_root,
                     run_formal=args.run_formal,
                     run_cosim=args.run_cosim,
+                    reasoning_effort=args.reasoning_effort,
                 )
                 for t in selected
             ]
@@ -368,6 +431,12 @@ def main() -> None:
                 recs.append(fut.result())
 
         n = max(1, len(recs))
+        err_counts: dict[str, int] = {}
+        for r in recs:
+            err = r.get("error")
+            if err:
+                bucket = err.split(":", 1)[0]
+                err_counts[bucket] = err_counts.get(bucket, 0) + 1
         s_summary = {
             "seed": seed,
             "n_tasks": len(recs),
@@ -375,19 +444,36 @@ def main() -> None:
             "lint_pass_rate": round(sum(r["lint_passed"] for r in recs) / n, 4),
             "formal_pass_rate": round(sum(r["formal_passed"] for r in recs) / n, 4),
             "cosim_pass_rate": round(sum(r["cosim_passed"] for r in recs) / n, 4),
+            "length_trunc_rate": round(sum(r.get("finish_reason") == "length" for r in recs) / n, 4),
+            "mean_completion_tokens": round(statistics.fmean(r.get("completion_tokens", 0) for r in recs), 1),
             "mean_score": round(statistics.fmean(r["score"] for r in recs), 4),
+            "error_buckets": err_counts,
         }
         per_seed_summaries.append(s_summary)
         all_records.extend(recs)
         print(f"  seed={seed}: {json.dumps(s_summary)}")
 
+    by_mode: dict[str, dict[str, Any]] = {}
+    for mode in ("repair", "optimize"):
+        sub = [r for r in all_records if r.get("task_mode") == mode]
+        if sub:
+            by_mode[mode] = {
+                "n_evals": len(sub),
+                "diff_apply_rate": round(sum(r["diff_applies"] for r in sub) / len(sub), 4),
+                "lint_pass_rate": round(sum(r["lint_passed"] for r in sub) / len(sub), 4),
+                "mean_score": round(statistics.fmean(r["score"] for r in sub), 4),
+            }
+
     agg = {
         "model": args.model,
+        "reasoning_effort": args.reasoning_effort,
         "n_tasks": len(selected),
         "repeats": len(seeds),
         "mean_diff_apply_rate": round(statistics.fmean(x["diff_apply_rate"] for x in per_seed_summaries), 4),
         "mean_lint_pass_rate": round(statistics.fmean(x["lint_pass_rate"] for x in per_seed_summaries), 4),
+        "mean_length_trunc_rate": round(statistics.fmean(x["length_trunc_rate"] for x in per_seed_summaries), 4),
         "mean_score": round(statistics.fmean(x["mean_score"] for x in per_seed_summaries), 4),
+        "by_mode": by_mode,
         "per_seed": per_seed_summaries,
         "records": all_records,
     }
