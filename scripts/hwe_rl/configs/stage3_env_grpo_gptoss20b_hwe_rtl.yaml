@@ -28,6 +28,8 @@ fsdp_reshard_after_forward: false
 use_peft: true
 lora_r: 64
 lora_alpha: 128
+use_rslora: true
+lora_dropout: 0.0
 lora_target_modules:
   - q_proj
   - k_proj

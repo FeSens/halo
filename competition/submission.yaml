@@ -28,7 +28,7 @@ track: "ft-gpt-oss"
 # Best-use tracks this project also enters, one per partner platform you used:
 #   modal, baseten, nebius (Token Factory), openrouter, firecrawl, lovable, white-circle
 # They aren't separate projects. Each is judged on its own.
-partner_tracks: ["nebius"]
+partner_tracks: ["nebius", "modal"]
 
 # One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
 title: "HWE-RL: Post-Training GPT-OSS-20B for Verifiable RISC-V RTL Optimization and Auto-Research"

@@ -9,7 +9,7 @@ update this file in the same commit as the manifest, and state no number here th
 - Model: `openai/gpt-oss-20b`
 - Category (optimization tracks): n/a
 - Reference row (optimization tracks): n/a
-- Best-use tracks: `nebius`
+- Best-use tracks: `nebius`, `modal`
 - Team lead: `@FeSens`
 - Branch of the public fork that holds the final code: `work`
 
