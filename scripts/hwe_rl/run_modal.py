@@ -69,6 +69,12 @@ STAGE_SPECS = {
         "nemotron-stage1-sft",
         [],
     ),
+    "nemotron-surgical-sft": (
+        "scripts/training/sft.py",
+        "scripts/hwe_rl/configs/nemotron_stage1b_surgical_sft_b200_lora.yaml",
+        "nemotron-stage1b-surgical-sft",
+        ["--gradient_accumulation_steps=4"],
+    ),
     "nemotron-smpo": (
         "scripts/training/preference/smpo.py",
         "scripts/hwe_rl/configs/nemotron_stage2_smpo_b200_ep8_lora.yaml",
@@ -180,12 +186,12 @@ def _run_stage_impl(
         cfg_rel,
         f"--output_dir={out_dir}",
         "--report_to=none",
-        *stage_extra,
     ]
     if nproc != 8:
-        # Keep effective batch size constant (32 packed seqs/step) across 8/4/2 GPUs
+        # Keep effective batch size constant (32 packed seqs/step) across 8/4/2 GPUs unless stage_extra overrides
         ga = max(1, 32 // nproc)
         cmd.extend([f"--expert_parallel_size={nproc}", f"--gradient_accumulation_steps={ga}"])
+    cmd.extend(stage_extra)
     if resolved_model_path:
         cmd.append(f"--model_name_or_path={resolved_model_path}")
     if smoke:
