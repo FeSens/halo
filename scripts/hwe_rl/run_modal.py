@@ -189,8 +189,10 @@ def _run_stage_impl(
     ]
     if nproc != 8:
         # Keep effective batch size constant (32 packed seqs/step) across 8/4/2 GPUs unless stage_extra overrides
-        ga = max(1, 32 // nproc)
-        cmd.extend([f"--expert_parallel_size={nproc}", f"--gradient_accumulation_steps={ga}"])
+        cmd.append(f"--expert_parallel_size={nproc}")
+        if not any(a.startswith("--gradient_accumulation_steps") for a in stage_extra):
+            ga = max(1, 32 // nproc)
+            cmd.append(f"--gradient_accumulation_steps={ga}")
     cmd.extend(stage_extra)
     if resolved_model_path:
         cmd.append(f"--model_name_or_path={resolved_model_path}")
