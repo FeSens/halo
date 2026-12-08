@@ -141,20 +141,14 @@ eval_image = (
 volume = modal.Volume.from_name("halo-runs", create_if_missing=True, version=2)
 
 
-@app.function(
-    image=train_image,
-    gpu="B200:8",
-    volumes={"/mnt/halo": volume},
-    secrets=[modal.Secret.from_name("huggingface-secret")],
-    timeout=6 * 3600,
-)
-def run_stage_b200(
+def _run_stage_impl(
     stage: str = "sft",
     smoke: bool = False,
     model_path: str = "",
     output_name: str = "",
     push_repo: str = "",
     extra_args: list[str] | None = None,
+    nproc: int = 8,
 ) -> dict:
     if stage not in STAGE_SPECS:
         raise ValueError(f"Unknown stage {stage!r}; choose from {sorted(STAGE_SPECS)}")
@@ -175,13 +169,17 @@ def run_stage_b200(
 
     cmd = [
         "torchrun",
-        "--nproc_per_node=8",
+        f"--nproc_per_node={nproc}",
         script_rel,
         cfg_rel,
         f"--output_dir={out_dir}",
         "--report_to=none",
         *stage_extra,
     ]
+    if nproc != 8:
+        # Keep effective batch size constant (32 packed seqs/step) across 8/4/2 GPUs
+        ga = max(1, 32 // nproc)
+        cmd.extend([f"--expert_parallel_size={nproc}", f"--gradient_accumulation_steps={ga}"])
     if resolved_model_path:
         cmd.append(f"--model_name_or_path={resolved_model_path}")
     if smoke:
@@ -195,7 +193,7 @@ def run_stage_b200(
     if extra_args:
         cmd.extend(extra_args)
 
-    print(f"[run_modal] Launching stage={stage} smoke={smoke}:", " ".join(cmd), flush=True)
+    print(f"[run_modal] Launching stage={stage} nproc={nproc} smoke={smoke}:", " ".join(cmd), flush=True)
     t0 = time.monotonic()
     proc = subprocess.run(cmd, cwd="/workspace")
     elapsed_s = round(time.monotonic() - t0, 1)
@@ -234,6 +232,7 @@ def run_stage_b200(
 
     return {
         "stage": stage,
+        "nproc": nproc,
         "smoke": smoke,
         "output_dir": str(out_dir),
         "checkpoint_dir": str(final_ckpt),
@@ -241,6 +240,60 @@ def run_stage_b200(
         "files_count": len(files),
         "pushed_url": pushed_url,
     }
+
+
+@app.function(
+    image=train_image,
+    gpu="B200:8",
+    volumes={"/mnt/halo": volume},
+    secrets=[modal.Secret.from_name("huggingface-secret")],
+    timeout=6 * 3600,
+)
+def run_stage_b200(
+    stage: str = "sft",
+    smoke: bool = False,
+    model_path: str = "",
+    output_name: str = "",
+    push_repo: str = "",
+    extra_args: list[str] | None = None,
+) -> dict:
+    return _run_stage_impl(stage, smoke, model_path, output_name, push_repo, extra_args, nproc=8)
+
+
+@app.function(
+    image=train_image,
+    gpu="B200:4",
+    volumes={"/mnt/halo": volume},
+    secrets=[modal.Secret.from_name("huggingface-secret")],
+    timeout=6 * 3600,
+)
+def run_stage_b200_4(
+    stage: str = "sft",
+    smoke: bool = False,
+    model_path: str = "",
+    output_name: str = "",
+    push_repo: str = "",
+    extra_args: list[str] | None = None,
+) -> dict:
+    return _run_stage_impl(stage, smoke, model_path, output_name, push_repo, extra_args, nproc=4)
+
+
+@app.function(
+    image=train_image,
+    gpu="B200:2",
+    volumes={"/mnt/halo": volume},
+    secrets=[modal.Secret.from_name("huggingface-secret")],
+    timeout=8 * 3600,
+)
+def run_stage_b200_2(
+    stage: str = "sft",
+    smoke: bool = False,
+    model_path: str = "",
+    output_name: str = "",
+    push_repo: str = "",
+    extra_args: list[str] | None = None,
+) -> dict:
+    return _run_stage_impl(stage, smoke, model_path, output_name, push_repo, extra_args, nproc=2)
 
 
 @app.function(
@@ -369,8 +422,12 @@ def main(
     model_path: str = "",
     output_name: str = "",
     push_repo: str = "",
+    gpus: int = 4,
 ) -> None:
-    res = run_stage_b200.remote(
+    fn = {8: run_stage_b200, 4: run_stage_b200_4, 2: run_stage_b200_2}.get(gpus)
+    if fn is None:
+        raise ValueError(f"--gpus must be 2, 4, or 8, got {gpus}")
+    res = fn.remote(
         stage=stage,
         smoke=smoke,
         model_path=model_path,
