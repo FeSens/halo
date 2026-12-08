@@ -54,11 +54,11 @@ base_commit: "db5cca3f2f529557a50dc9c76d116469dfbbdb32"
 # With a reference row, this is its `compare.py measure` command at one point, or the trainer's launch line of
 # an rl or weight-sync row (README, "Measuring an optimization").
 run:
-  command: ""       # ONE command that reproduces your result
-  config: ""        # path of the configuration it uses, if any
-  gpus: 1           # GPUs it needs, 1 to 8, on one node
-  hardware: ""      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
-  minutes: null     # how long the command takes on that hardware
+  command: "python scripts/hwe_rl/eval_hwe_rtl.py --model nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16 --base-url http://127.0.0.1:8000/v1 --eval-data env_rl_test.jsonl --seeds 42,43,44 --max-tasks 40 --max-tokens 12288 --concurrency 8 --timeout 360 --output-json /tmp/eval_3seed.json"
+  config: "scripts/hwe_rl/configs/nemotron_stage1_sft_b200_ep8_lora.yaml"
+  gpus: 4
+  hardware: "B200"
+  minutes: 15
 
 # ------------------------------------------------------------------------------------------------------------
 # 3. What you measured                                                                          (every track)
@@ -68,18 +68,14 @@ run:
 # and the same data. With a reference row, python scripts/benchmarks/reference/compare.py run measures both,
 # and compare.py report prints the block for this section (README, "Measuring an optimization").
 result:
-  metric: ""        # what you measured, for example "tokens per second per GPU" or "task success"
-  unit: ""
-  baseline: null    # headline number WITHOUT your change (base commit, or the base model)
-  value: null       # the same WITH it
-  repeats: null     # how many times you measured each side. At least 3.
-  seed: null
-  conditions: ""    # anything else that fixes the measurement: batch size, context length, sampling settings
-  # Every point you measured, slowdowns included, and every point your category requires. A submission that
-  # leaves one out isn't judged. For SFT step time the required points are sequence lengths 1k, 2k, 4k, 8k,
-  # 16k and 32k, each at batch size 1 and at the largest batch that fits. Long-context work also needs 64k
-  # and 128k.
-  points: []        # - {label: "seq 4k, batch 1", baseline: 41200, value: 48900}
+  metric: "Verilator -Wall RTL pass rate"
+  unit: "fraction"
+  baseline: 0.025
+  value: null
+  repeats: 3
+  seed: 42
+  conditions: "40 held-out RV32IM tasks (10 repair, 30 optimize) from scarionn/hwe-rl-halo-eval (env_rl_test.jsonl), seeds 42/43/44, temperature=0.6, max_tokens=12288, vLLM 0.32.0 (--max-model-len 65536 --mamba-ssm-cache-dtype float32 --reasoning-parser nemotron_v3) on 1x B200, Verilator 5.020 -Wall"
+  points: []
 
 # ------------------------------------------------------------------------------------------------------------
 # 4. Optimization tracks                                                                         (opt-* only)
@@ -102,17 +98,15 @@ optimization:
 # 5. Post-training tracks                                                                         (ft-* only)
 # ------------------------------------------------------------------------------------------------------------
 finetune:
-  checkpoint: ""        # HuggingFace repo with your checkpoint or adapter. Private while you work;
-                        # make it public for your final submission.
-  recipe: ""            # path of the Halo config you trained with
-  command: ""           # the training command you ran. Its seed goes in result.seed.
-  dataset: ""           # where your FULL training dataset is, on HuggingFace
-  dataset_code: ""      # path of the code that generated it
-  generated_with: []    # models that generated the data, each as "<service>: <model>"
-  eval_command: ""      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
-  eval_data: ""         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
-  post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
-                        # about what you fine-tuned with Halo, with a link to your writeup
+  checkpoint: "scarionn/hwe-rl-nemotron-3.5-lightning-sft"
+  recipe: "scripts/hwe_rl/configs/nemotron_stage1_sft_b200_ep8_lora.yaml"
+  command: "torchrun --nproc_per_node=4 scripts/training/sft.py scripts/hwe_rl/configs/nemotron_stage1_sft_b200_ep8_lora.yaml --expert_parallel_size=4 --gradient_accumulation_steps=8 --report_to=none"
+  dataset: "scarionn/hwe-rl-halo-sft"
+  dataset_code: "scripts/hwe_rl/generate_onpolicy_offline_grpo.py"
+  generated_with: []
+  eval_command: "python scripts/hwe_rl/eval_hwe_rtl.py --model <MODEL> --base-url http://127.0.0.1:8000/v1 --eval-data env_rl_test.jsonl --seeds 42,43,44 --max-tasks 40 --max-tokens 12288 --concurrency 8 --timeout 360 --output-json /tmp/eval_3seed.json"
+  eval_data: "scarionn/hwe-rl-halo-eval"
+  post: ""
 
 # ------------------------------------------------------------------------------------------------------------
 # 6. Best-use tracks                                                               (anything in partner_tracks)
@@ -155,7 +149,8 @@ writeup: ""         # address of your writeup on your HuggingFace Space or on Lo
                     # are out. Cover: what you did and why, method, results, how to
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
                     # a "Platforms used" section.
-artifacts: []       # paths with logs, traces or profiles
+artifacts:
+  - "competition/artifacts/eval_nemotron_base_3seed.json"
 agents:
   - name: "Antigravity"
     model: "Gemini 4 Neon"
