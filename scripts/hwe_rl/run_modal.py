@@ -75,6 +75,12 @@ STAGE_SPECS = {
         "nemotron-stage1b-surgical-sft",
         ["--gradient_accumulation_steps=4"],
     ),
+    "nemotron-surgical-think-sft": (
+        "scripts/training/sft.py",
+        "scripts/hwe_rl/configs/nemotron_stage1b_surgical_think_sft_b200_lora.yaml",
+        "nemotron-stage1b-surgical-think-sft",
+        ["--gradient_accumulation_steps=2"],
+    ),
     "nemotron-smpo": (
         "scripts/training/preference/smpo.py",
         "scripts/hwe_rl/configs/nemotron_stage2_smpo_b200_ep8_lora.yaml",
@@ -90,7 +96,7 @@ STAGE_SPECS = {
     "nemotron-onpolicy-grpo": (
         "scripts/training/grpo/offline.py",
         "scripts/hwe_rl/configs/nemotron_stage2b_onpolicy_grpo_b200_lora.yaml",
-        "nemotron-stage2b-onpolicy-grpo",
+        "nemotron-stage2b-think-onpolicy-grpo",
         [],
     ),
 }
@@ -558,6 +564,141 @@ def generate_rollouts_b200(
         log_fh.close()
 
 
+@app.function(
+    image=eval_image,
+    gpu="B200:1",
+    volumes={"/mnt/halo": volume},
+    secrets=[modal.Secret.from_name("huggingface-secret")],
+    timeout=2 * 3600,
+)
+def generate_hindsight_think_b200(
+    model_path: str = "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
+    source_dataset_repo: str = "scarionn/hwe-rl-halo-surgical-sft",
+    out_subdir: str = "nemotron-surgical-think-sft",
+    push_dataset_repo: str = "scarionn/hwe-rl-halo-surgical-think-sft",
+    concurrency: int = 16,
+) -> dict:
+    import json
+    import urllib.request
+    from huggingface_hub import HfApi, hf_hub_download
+    from transformers import AutoTokenizer
+
+    volume.reload()
+    model_path = _resolve_ckpt_dir(model_path)
+    out_dir = Path("/mnt/halo/datasets") / out_subdir
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    train_file = hf_hub_download(
+        repo_id=source_dataset_repo,
+        filename="train.jsonl",
+        repo_type="dataset",
+        token=os.environ["HF_TOKEN"],
+    )
+    val_file = hf_hub_download(
+        repo_id=source_dataset_repo,
+        filename="validation.jsonl",
+        repo_type="dataset",
+        token=os.environ["HF_TOKEN"],
+    )
+
+    vllm_log = Path("/tmp/vllm_hindsight.log")
+    vllm_cmd = [
+        "vllm", "serve", model_path,
+        "--host", "127.0.0.1",
+        "--port", "8000",
+        "--max-model-len", "32768",
+        "--gpu-memory-utilization", "0.90",
+        "--mamba-ssm-cache-dtype", "float32",
+        "--enable-auto-tool-choice",
+        "--tool-call-parser", "qwen3_coder",
+        "--reasoning-parser", "nemotron_v3",
+    ]
+    print("[hindsight_modal] Starting vLLM:", " ".join(vllm_cmd), flush=True)
+    log_fh = open(vllm_log, "w", encoding="utf-8")
+    srv = subprocess.Popen(vllm_cmd, stdout=log_fh, stderr=subprocess.STDOUT)
+
+    try:
+        t0 = time.monotonic()
+        while True:
+            if srv.poll() is not None:
+                print(vllm_log.read_text(encoding="utf-8", errors="replace")[-4000:], flush=True)
+                raise RuntimeError(f"vLLM exited early with code {srv.returncode}")
+            try:
+                with urllib.request.urlopen("http://127.0.0.1:8000/health", timeout=2) as r:
+                    if r.status == 200:
+                        print(f"[hindsight_modal] vLLM healthy in {time.monotonic() - t0:.1f}s", flush=True)
+                        break
+            except Exception:
+                pass
+            if time.monotonic() - t0 > 900:
+                print(vllm_log.read_text(encoding="utf-8", errors="replace")[-4000:], flush=True)
+                raise TimeoutError("Timed out waiting for vLLM health")
+            time.sleep(3)
+
+        gen_cmd = [
+            sys.executable, "-u", "/workspace/scripts/hwe_rl/generate_hindsight_think_sft.py",
+            "--model", model_path,
+            "--base-url", "http://127.0.0.1:8000/v1",
+            "--input-train", train_file,
+            "--input-val", val_file,
+            "--output-dir", str(out_dir),
+            "--concurrency", str(concurrency),
+        ]
+        print("[hindsight_modal] Running:", " ".join(gen_cmd), flush=True)
+        subprocess.run(gen_cmd, check=True)
+
+        # Verify Nemotron chat template renders non-empty <think>...</think> cleanly on generated splits
+        tok = AutoTokenizer.from_pretrained(model_path, token=os.environ.get("HF_TOKEN"))
+        tpl_ok = 0
+        tpl_tot = 0
+        sample_asst = ""
+        for split_name in ("train.jsonl", "validation.jsonl"):
+            for ln in (out_dir / split_name).read_text(encoding="utf-8").splitlines():
+                if not ln.strip():
+                    continue
+                row = json.loads(ln)
+                rendered = tok.apply_chat_template(row["prompt"], tokenize=False)
+                if not sample_asst and "<|im_start|>assistant" in rendered:
+                    idx = rendered.rfind("<|im_start|>assistant")
+                    sample_asst = rendered[idx : idx + 260]
+                tpl_tot += 1
+                if "<|im_start|>assistant\n<think>" in rendered and "<think></think>" not in rendered and "</think>" in rendered:
+                    tpl_ok += 1
+        print(f"[hindsight_modal] Sample rendered assistant prefix: {sample_asst!r}", flush=True)
+        print(f"[hindsight_modal] Chat-template check: {tpl_ok}/{tpl_tot} rows rendered with non-empty <think>...</think>", flush=True)
+        if tpl_ok != tpl_tot:
+            raise RuntimeError(f"Chat-template mismatch: only {tpl_ok}/{tpl_tot} rows rendered non-empty <think>...</think>")
+
+        volume.commit()
+        summary = json.loads((out_dir / "summary.json").read_text(encoding="utf-8"))
+        summary["template_verified"] = f"{tpl_ok}/{tpl_tot}"
+
+        if push_dataset_repo:
+            api = HfApi(token=os.environ["HF_TOKEN"])
+            api.create_repo(repo_id=push_dataset_repo, repo_type="dataset", private=True, exist_ok=True)
+            api.upload_folder(
+                folder_path=str(out_dir),
+                repo_id=push_dataset_repo,
+                repo_type="dataset",
+                commit_message=(
+                    f"Upload grounded hindsight <think> surgical RTL SFT dataset "
+                    f"({summary['train_rows']} train, {summary['val_rows']} val, "
+                    f"llm_verified={summary['llm_verified_rate']})"
+                ),
+            )
+            summary["pushed_dataset_url"] = f"https://huggingface.co/datasets/{push_dataset_repo}"
+            print(f"[hindsight_modal] Pushed private dataset to {summary['pushed_dataset_url']}", flush=True)
+        return summary
+    finally:
+        if srv.poll() is None:
+            srv.terminate()
+            try:
+                srv.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                srv.kill()
+        log_fh.close()
+
+
 @app.local_entrypoint()
 def main(
     stage: str = "sft",
@@ -614,13 +755,13 @@ def eval_main(
 def rollouts_main(
     model_path: str,
     family: str = "nemotron",
-    out_subdir: str = "nemotron-onpolicy-offline-grpo",
+    out_subdir: str = "nemotron-think-onpolicy-grpo",
     num_samples: int = 4,
     temperature: float = 0.8,
     max_tokens: int = 6144,
     max_tasks: int = 0,
     concurrency: int = 12,
-    disable_thinking: bool = True,
+    disable_thinking: bool = False,
     push_dataset_repo: str = "",
 ) -> None:
     res = generate_rollouts_b200.remote(
@@ -636,3 +777,21 @@ def rollouts_main(
         push_dataset_repo=push_dataset_repo,
     )
     print("[rollouts_modal] SUMMARY:", res)
+
+
+@app.local_entrypoint()
+def hindsight_main(
+    model_path: str = "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
+    source_dataset_repo: str = "scarionn/hwe-rl-halo-surgical-sft",
+    out_subdir: str = "nemotron-surgical-think-sft",
+    push_dataset_repo: str = "scarionn/hwe-rl-halo-surgical-think-sft",
+    concurrency: int = 16,
+) -> None:
+    res = generate_hindsight_think_b200.remote(
+        model_path=model_path,
+        source_dataset_repo=source_dataset_repo,
+        out_subdir=out_subdir,
+        push_dataset_repo=push_dataset_repo,
+        concurrency=concurrency,
+    )
+    print("[hindsight_modal] SUMMARY:", res)

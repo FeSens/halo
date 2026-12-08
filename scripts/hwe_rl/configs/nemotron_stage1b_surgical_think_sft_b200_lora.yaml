@@ -1,0 +1,81 @@
+# Stage 1b Surgical-Think LoRA SFT — NVIDIA Nemotron 3.5 Lightning (EP=4 on B200:4).
+# Starts directly from BASE nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16 (preserving its native
+# thinking circuits!) and trains on Verilator-verified surgical RTL diffs (1..6 hunks, strict git apply,
+# Verilator -Wall clean) paired with grounded, concise hindsight `<think>` traces (`reasoning_content`).
+#
+# Compresses Nemotron's base 10.5k-token rambling (63% truncation) into ~350-550 tokens of disciplined
+# Verilator-checked RTL planning (`WIDTHEXPAND`, `PINMISSING`, `ALWCOMBORDER`, exact hunk anchors) followed
+# by a tight, strictly applying unified diff.
+#
+# Launch on Modal B200:4:
+#   MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run scripts/hwe_rl/run_modal.py::main \
+#     --stage nemotron-surgical-think-sft --gpus 4
+
+# --- Model ---
+model_name_or_path: nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16
+moe_balancing: bias_update
+
+# --- Dataset (private HF dataset uploaded by generate_hindsight_think_sft.py) ---
+dataset:
+  - scarionn/hwe-rl-halo-surgical-think-sft
+conversation_field: prompt
+train_on_completions_only: true
+dataset_num_proc: 16
+
+# --- Parallelism ---
+expert_parallel_size: 8                # overridden to 4 on B200:4 by run_modal.py
+fp32_grad_reduce: true
+
+# --- LoRA ---
+use_peft: true
+lora_r: 32
+lora_alpha: 64
+use_rslora: false
+lora_dropout: 0.0
+lora_target_modules:
+  - q_proj
+  - k_proj
+  - v_proj
+  - o_proj
+  - in_proj
+  - out_proj
+  - up_proj
+  - down_proj
+merge_expert_lora_on_save: true
+
+# --- Sequence Length & Packing ---
+packing: true
+max_length: 40960                      # fits full RV32IM prompts + <think> + surgical diff with zero right-truncation
+
+# --- Training Schedule (3 epochs from Base, ~328k tokens/step on B200:4) ---
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 2         # 4 GPUs x 1 x 2 = 8 packed 40k seqs/step (~35 steps/epoch, ~105 steps total)
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+num_train_epochs: 3.0
+learning_rate: 8.0e-05                 # right below Halo's 1e-4 LoRA SFT default for smooth adaptation from Base
+lr_scheduler_type: cosine
+warmup_steps: 8
+weight_decay: 0.01
+max_grad_norm: 1.0
+seed: 42
+data_seed: 42
+
+# --- Checkpointing & Eval ---
+output_dir: /outputs/hwe-rl-nemotron-stage1b-surgical-think-sft
+save_strategy: epoch
+eval_strategy: epoch
+save_total_limit: 2
+save_only_model: true
+generate_eval_examples: false
+logging_steps: 1
+logging_first_step: true
+report_to: none
+remove_unused_columns: false
+dataloader_num_workers: 2
+
+# --- Tokens & Chat Template ---
+pad_token: <unk>
+assistant_message_template: "<|im_start|>assistant\n"

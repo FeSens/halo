@@ -106,7 +106,7 @@ def rollout_one_task(
     rtl_files = json.loads(task["rtl_files_json"])
     completions: list[list[dict[str, str]]] = []
     rewards: list[float] = []
-    stats = {"strict": 0, "apply": 0, "lint": 0, "trunc": 0, "api_err": 0}
+    stats = {"strict": 0, "apply": 0, "lint": 0, "trunc": 0, "api_err": 0, "think": 0, "think_chars": 0}
 
     for k in range(num_samples):
         try:
@@ -143,6 +143,9 @@ def rollout_one_task(
             stats["apply"] += 1
         if ver["lint_passed"]:
             stats["lint"] += 1
+        if reasoning.strip():
+            stats["think"] += 1
+            stats["think_chars"] += len(reasoning)
 
         asst_msg: dict[str, str] = {"role": "assistant", "content": content}
         if reasoning:
@@ -242,11 +245,12 @@ def main() -> None:
                 all_r = [rw for r in results for rw in r["row"]["rewards"]]
                 lints = sum(r["stats"]["lint"] for r in results)
                 stricts = sum(r["stats"]["strict"] for r in results)
+                thinks = sum(r["stats"]["think"] for r in results)
                 n_comp = max(1, len(all_r))
                 print(
                     f"  progress {done}/{len(tasks)}: groups={len(results)} kept={kept} "
                     f"completions={len(all_r)} mean_r={statistics.fmean(all_r) if all_r else 0:.3f} "
-                    f"strict={stricts/n_comp:.3f} lint_pass={lints/n_comp:.3f}",
+                    f"strict={stricts/n_comp:.3f} lint_pass={lints/n_comp:.3f} think={thinks/n_comp:.2f}",
                     flush=True,
                 )
 
@@ -273,6 +277,8 @@ def main() -> None:
         "diff_apply_rate": round(sum(r["stats"]["apply"] for r in results) / max(1, len(all_rewards)), 4),
         "lint_pass_rate": round(sum(r["stats"]["lint"] for r in results) / max(1, len(all_rewards)), 4),
         "trunc_rate": round(sum(r["stats"]["trunc"] for r in results) / max(1, len(all_rewards)), 4),
+        "think_rate": round(sum(r["stats"]["think"] for r in results) / max(1, len(all_rewards)), 4),
+        "mean_think_chars": round(sum(r["stats"]["think_chars"] for r in results) / max(1, len(all_rewards)), 1),
         "api_errors": sum(r["stats"]["api_err"] for r in results),
     }
     summary_path = args.output_jsonl.with_suffix(".summary.json")
