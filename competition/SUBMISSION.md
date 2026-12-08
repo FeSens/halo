@@ -21,7 +21,7 @@ We post-train `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16` with Halo 1.3.
 
 - Metric: Verilator `-Wall` RTL pass rate (fraction) on 40 held-out RV32IM tasks (10 repair, 30 optimize; `scarionn/hwe-rl-halo-eval`), 3 seeds (`42, 43, 44`), `temperature=0.6`, `max_tokens=12288`, vLLM 0.32.0 on 1× B200.
 - Baseline (`nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16`): **`0.025`** (`2.5%`, identical across all 3 seeds; artifact `competition/artifacts/eval_nemotron_base_3seed.json`).
-- Post-trained: Stage 1b Surgical-Think LoRA SFT complete (artifact `competition/artifacts/eval_nemotron_surgical_think_ep2_3seed.json`); Stage 2b Thinking On-Policy Verilator LoRA Offline GRPO in progress.
+- Post-trained: Stage 1b Surgical-Think LoRA SFT (`eval_nemotron_surgical_think_ep2_3seed.json`) and Stage 2b Thinking On-Policy Verilator LoRA Offline GRPO Iter 1 (`eval_nemotron_think_rlvr_ep1_3seed.json`, `eval_nemotron_think_rlvr_ep2_3seed.json`) complete; Iter 2 Verilator-clean refinement pending.
 
 ## How to reproduce
 

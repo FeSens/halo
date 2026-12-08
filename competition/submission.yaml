@@ -152,6 +152,8 @@ writeup: ""         # address of your writeup on your HuggingFace Space or on Lo
 artifacts:
   - "competition/artifacts/eval_nemotron_base_3seed.json"
   - "competition/artifacts/eval_nemotron_surgical_think_ep2_3seed.json"
+  - "competition/artifacts/eval_nemotron_think_rlvr_ep1_3seed.json"
+  - "competition/artifacts/eval_nemotron_think_rlvr_ep2_3seed.json"
 agents:
   - name: "Antigravity"
     model: "Gemini 4 Neon"
