@@ -417,6 +417,7 @@ def eval_one_task(
     run_cosim: bool,
     reasoning_effort: str | None = None,
     disable_thinking: bool = False,
+    save_reply: bool = False,
 ) -> dict[str, Any]:
     msgs = build_eval_prompt(task)
     try:
@@ -469,7 +470,7 @@ def eval_one_task(
         if ver["cosim_checked"]:
             score = 1.00 if ver["cosim_passed"] else min(score, 0.55)
 
-    return {
+    out = {
         "task_id": task["task_id"],
         "task_mode": task.get("task_mode", "optimize"),
         "seed": seed,
@@ -481,6 +482,10 @@ def eval_one_task(
         **ver,
         "score": score,
     }
+    if save_reply:
+        out["reply_preview"] = reply[:8000]
+        out["diff_preview"] = diff_text[:8000]
+    return out
 
 
 def main() -> None:
@@ -500,6 +505,7 @@ def main() -> None:
     ap.add_argument("--harness-root", type=Path, default=None)
     ap.add_argument("--run-formal", action="store_true")
     ap.add_argument("--run-cosim", action="store_true")
+    ap.add_argument("--save-samples", type=int, default=0, help="Include raw reply/diff previews for first N tasks of seed 0.")
     ap.add_argument("--output-json", type=Path, default=None)
     args = ap.parse_args()
 
@@ -519,7 +525,7 @@ def main() -> None:
 
     per_seed_summaries = []
     all_records = []
-    for seed in seeds:
+    for seed_idx, seed in enumerate(seeds):
         recs = []
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.concurrency) as ex:
             futs = [
@@ -538,8 +544,9 @@ def main() -> None:
                     run_cosim=args.run_cosim,
                     reasoning_effort=args.reasoning_effort,
                     disable_thinking=args.disable_thinking,
+                    save_reply=(seed_idx == 0 and t_idx < args.save_samples),
                 )
-                for t in selected
+                for t_idx, t in enumerate(selected)
             ]
             for fut in concurrent.futures.as_completed(futs):
                 recs.append(fut.result())

@@ -320,6 +320,7 @@ def eval_checkpoint_b200(
     disable_thinking: bool = False,
     max_tokens: int = 12288,
     concurrency: int = 8,
+    save_samples: int = 0,
 ) -> dict:
     import json
     import urllib.request
@@ -408,6 +409,8 @@ def eval_checkpoint_b200(
             eval_cmd.extend(["--reasoning-effort", reasoning_effort])
         if disable_thinking:
             eval_cmd.append("--disable-thinking")
+        if save_samples > 0:
+            eval_cmd.extend(["--save-samples", str(save_samples)])
         print("[eval_modal] Running:", " ".join(eval_cmd), flush=True)
         subprocess.run(eval_cmd, check=True)
         volume.commit()
@@ -581,6 +584,7 @@ def eval_main(
     disable_thinking: bool = False,
     max_tokens: int = 12288,
     concurrency: int = 8,
+    save_samples: int = 0,
 ) -> None:
     res = eval_checkpoint_b200.remote(
         model_path=model_path,
@@ -593,6 +597,7 @@ def eval_main(
         disable_thinking=disable_thinking,
         max_tokens=max_tokens,
         concurrency=concurrency,
+        save_samples=save_samples,
     )
     print("[eval_modal] AGGREGATE:", res)
 
