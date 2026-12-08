@@ -33,7 +33,8 @@ from pathlib import Path
 
 import modal
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+_PARENTS = Path(__file__).resolve().parents
+REPO_ROOT = _PARENTS[2] if len(_PARENTS) > 2 else Path("/workspace")
 HWE_SCRIPTS_DIR = REPO_ROOT / "scripts" / "hwe_rl"
 JINJA_DIR = REPO_ROOT / "jinja-templates" / "gpt-oss"
 
@@ -122,7 +123,8 @@ eval_image = (
     modal.Image.from_registry("public.ecr.aws/whitecircle/halo:vllm-0.32.0-1.3.0")
     .entrypoint([])
     .run_commands(
-        "apt-get update -qq && apt-get install -y -qq verilator git && rm -rf /var/lib/apt/lists/*",
+        "apt-get update -qq && apt-get install -y -qq verilator git python-is-python3 && rm -rf /var/lib/apt/lists/*",
+        "ln -sf $(command -v python3) /usr/local/bin/python && python --version",
         f"python3 -m pip install --no-cache-dir 'modal=={modal.__version__}' huggingface_hub",
     )
     .env(
