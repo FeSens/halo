@@ -12,6 +12,7 @@ import argparse
 import concurrent.futures
 import json
 import os
+import re
 import statistics
 from pathlib import Path
 from typing import Any
@@ -24,18 +25,66 @@ from eval_hwe_rtl import (
 )
 
 
-def score_verilator_rollout(ver: dict[str, Any]) -> float:
+def _hunk_match_fraction(rtl_files: dict[str, str], diff_text: str) -> float:
+    """Fraction of hunks in diff_text whose old context lines appear verbatim in their target rtl/*.sv file."""
+    lines = diff_text.splitlines()
+    cur_file: str | None = None
+    hunks: list[tuple[str, list[str]]] = []
+    cur_old: list[str] | None = None
+    for ln in lines:
+        if ln.startswith("diff --git "):
+            if cur_file and cur_old is not None:
+                hunks.append((cur_file, cur_old))
+                cur_old = None
+            m = re.match(r"^diff --git a/(\S+) b/(\S+)", ln)
+            cur_file = m.group(2) if m else None
+        elif ln.startswith("@@"):
+            if cur_file and cur_old is not None:
+                hunks.append((cur_file, cur_old))
+            cur_old = []
+        elif cur_old is not None:
+            if ln.startswith("-"):
+                cur_old.append(ln[1:].rstrip())
+            elif ln.startswith(" "):
+                cur_old.append(ln[1:].rstrip())
+            elif ln == "":
+                cur_old.append("")
+    if cur_file and cur_old is not None:
+        hunks.append((cur_file, cur_old))
+    if not hunks:
+        return 0.0
+    matched = 0
+    for fn, old_blk in hunks:
+        if not old_blk or fn not in rtl_files:
+            continue
+        flines = [s.rstrip() for s in rtl_files[fn].splitlines()]
+        n = len(old_blk)
+        if any(flines[i : i + n] == old_blk for i in range(len(flines) - n + 1)):
+            matched += 1
+    return matched / len(hunks)
+
+
+def score_verilator_rollout(
+    ver: dict[str, Any],
+    rtl_files: dict[str, str] | None = None,
+    diff_text: str = "",
+) -> float:
     """Dense deterministic RLVR reward in [0.0, 1.0] for Verilator-verified RTL diffs."""
     if not ver["has_diff"] or not ver["allowlist_ok"]:
         return 0.0
     if not ver["diff_applies"]:
-        return 0.15
+        frac = _hunk_match_fraction(rtl_files, diff_text) if (rtl_files and diff_text) else 0.0
+        return round(0.05 + 0.25 * frac, 4)
     if not ver["rtl_changed"]:
-        return 0.20
+        return 0.25
     if ver["lint_checked"]:
         if ver["lint_passed"]:
             return 1.0 if ver["strict_git_apply"] else 0.85
-        return 0.45 if ver["strict_git_apply"] else 0.35
+        err_txt = ver.get("error") or ""
+        warnings_only = "%Warning" in err_txt and "%Error" not in err_txt
+        if warnings_only:
+            return 0.55 if ver["strict_git_apply"] else 0.45
+        return 0.40 if ver["strict_git_apply"] else 0.32
     return 0.80 if ver["strict_git_apply"] else 0.65
 
 
@@ -84,7 +133,7 @@ def rollout_one_task(
 
         diff_text = extract_unified_diff(content)
         ver = verify_candidate_diff(rtl_files, diff_text, None, False, False)
-        reward = score_verilator_rollout(ver)
+        reward = score_verilator_rollout(ver, rtl_files=rtl_files, diff_text=diff_text)
 
         if resp["finish_reason"] == "length":
             stats["trunc"] += 1
