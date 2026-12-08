@@ -81,6 +81,12 @@ STAGE_SPECS = {
         "nemotron-stage2b-offline-grpo",
         [],
     ),
+    "nemotron-onpolicy-grpo": (
+        "scripts/training/grpo/offline.py",
+        "scripts/hwe_rl/configs/nemotron_stage2b_onpolicy_grpo_b200_lora.yaml",
+        "nemotron-stage2b-onpolicy-grpo",
+        [],
+    ),
 }
 
 app = modal.App("halo-hwe-rl")
@@ -415,6 +421,126 @@ def eval_checkpoint_b200(
         log_fh.close()
 
 
+@app.function(
+    image=eval_image,
+    gpu="B200:1",
+    volumes={"/mnt/halo": volume},
+    secrets=[modal.Secret.from_name("huggingface-secret")],
+    timeout=3 * 3600,
+)
+def generate_rollouts_b200(
+    model_path: str,
+    family: str = "nemotron",
+    out_subdir: str = "nemotron-onpolicy-offline-grpo",
+    num_samples: int = 4,
+    temperature: float = 0.8,
+    max_tokens: int = 6144,
+    max_tasks: int = 0,
+    concurrency: int = 12,
+    push_dataset_repo: str = "",
+) -> dict:
+    import json
+    import urllib.request
+    from huggingface_hub import HfApi, hf_hub_download
+
+    volume.reload()
+    model_path = _resolve_ckpt_dir(model_path)
+    out_dir = Path("/mnt/halo/datasets") / out_subdir
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    train_file = hf_hub_download(
+        repo_id="scarionn/hwe-rl-halo-env-rl",
+        filename="train.jsonl",
+        repo_type="dataset",
+        token=os.environ["HF_TOKEN"],
+    )
+
+    vllm_log = Path("/tmp/vllm_rollouts.log")
+    if family == "nemotron":
+        vllm_cmd = [
+            "vllm", "serve", model_path,
+            "--host", "127.0.0.1",
+            "--port", "8000",
+            "--max-model-len", "65536",
+            "--gpu-memory-utilization", "0.90",
+            "--mamba-ssm-cache-dtype", "float32",
+            "--enable-auto-tool-choice",
+            "--tool-call-parser", "qwen3_coder",
+            "--reasoning-parser", "nemotron_v3",
+        ]
+    else:
+        vllm_cmd = [
+            "vllm", "serve", model_path,
+            "--host", "127.0.0.1",
+            "--port", "8000",
+            "--max-model-len", "57344",
+            "--gpu-memory-utilization", "0.90",
+            "--chat-template", "/workspace/jinja-templates/gpt-oss/gpt-oss-harmony.jinja",
+            "--reasoning-parser-plugin", "/opt/gpt_oss_reasoning_parser.py",
+            "--reasoning-parser", "openai_gptoss",
+        ]
+    print("[rollouts_modal] Starting vLLM:", " ".join(vllm_cmd), flush=True)
+    log_fh = open(vllm_log, "w", encoding="utf-8")
+    srv = subprocess.Popen(vllm_cmd, stdout=log_fh, stderr=subprocess.STDOUT)
+
+    try:
+        t0 = time.monotonic()
+        while True:
+            if srv.poll() is not None:
+                print(vllm_log.read_text(encoding="utf-8", errors="replace")[-4000:], flush=True)
+                raise RuntimeError(f"vLLM exited early with code {srv.returncode}")
+            try:
+                with urllib.request.urlopen("http://127.0.0.1:8000/health", timeout=2) as r:
+                    if r.status == 200:
+                        print(f"[rollouts_modal] vLLM healthy in {time.monotonic() - t0:.1f}s", flush=True)
+                        break
+            except Exception:
+                pass
+            if time.monotonic() - t0 > 600:
+                print(vllm_log.read_text(encoding="utf-8", errors="replace")[-4000:], flush=True)
+                raise TimeoutError("Timed out waiting for vLLM health")
+            time.sleep(3)
+
+        out_jsonl = out_dir / "train.jsonl"
+        gen_cmd = [
+            sys.executable, "-u", "/workspace/scripts/hwe_rl/generate_onpolicy_offline_grpo.py",
+            "--model", model_path,
+            "--base-url", "http://127.0.0.1:8000/v1",
+            "--input-data", train_file,
+            "--output-jsonl", str(out_jsonl),
+            "--num-samples", str(num_samples),
+            "--temperature", str(temperature),
+            "--max-tokens", str(max_tokens),
+            "--max-tasks", str(max_tasks),
+            "--concurrency", str(concurrency),
+        ]
+        print("[rollouts_modal] Running:", " ".join(gen_cmd), flush=True)
+        subprocess.run(gen_cmd, check=True)
+        volume.commit()
+
+        summary = json.loads(out_jsonl.with_suffix(".summary.json").read_text(encoding="utf-8"))
+        if push_dataset_repo:
+            api = HfApi(token=os.environ["HF_TOKEN"])
+            api.create_repo(repo_id=push_dataset_repo, repo_type="dataset", private=True, exist_ok=True)
+            api.upload_folder(
+                folder_path=str(out_dir),
+                repo_id=push_dataset_repo,
+                repo_type="dataset",
+                commit_message=f"Upload on-policy Verilator-graded Offline GRPO rollouts ({summary['groups_written']} groups)",
+            )
+            summary["pushed_dataset_url"] = f"https://huggingface.co/datasets/{push_dataset_repo}"
+            print(f"[rollouts_modal] Pushed private dataset to {summary['pushed_dataset_url']}", flush=True)
+        return summary
+    finally:
+        if srv.poll() is None:
+            srv.terminate()
+            try:
+                srv.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                srv.kill()
+        log_fh.close()
+
+
 @app.local_entrypoint()
 def main(
     stage: str = "sft",
@@ -461,3 +587,29 @@ def eval_main(
         concurrency=concurrency,
     )
     print("[eval_modal] AGGREGATE:", res)
+
+
+@app.local_entrypoint()
+def rollouts_main(
+    model_path: str,
+    family: str = "nemotron",
+    out_subdir: str = "nemotron-onpolicy-offline-grpo",
+    num_samples: int = 4,
+    temperature: float = 0.8,
+    max_tokens: int = 6144,
+    max_tasks: int = 0,
+    concurrency: int = 12,
+    push_dataset_repo: str = "",
+) -> None:
+    res = generate_rollouts_b200.remote(
+        model_path=model_path,
+        family=family,
+        out_subdir=out_subdir,
+        num_samples=num_samples,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        max_tasks=max_tasks,
+        concurrency=concurrency,
+        push_dataset_repo=push_dataset_repo,
+    )
+    print("[rollouts_modal] SUMMARY:", res)

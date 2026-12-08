@@ -1,0 +1,83 @@
+# Stage 2b On-Policy Verilator-Verified LoRA Offline GRPO — NVIDIA Nemotron 3.5 Lightning (DAPO, chunked logprobs).
+# Trains on fresh on-policy rollouts sampled from our Stage 1 / Stage 2 Nemotron checkpoint on env_rl/{train,validation}.jsonl
+# and deterministically graded with strict git-apply + Verilator -Wall (scripts/hwe_rl/generate_onpolicy_offline_grpo.py).
+#
+# Launch on Modal B200:4:
+#   MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run scripts/hwe_rl/run_modal.py::main \
+#     --stage nemotron-onpolicy-grpo --gpus 4 \
+#     --model-path /mnt/halo/checkpoints/nemotron-stage2-smpo \
+#     --push-repo scarionn/hwe-rl-nemotron-3.5-lightning-rlvr
+
+# --- Model ---
+model_name_or_path: nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16
+moe_balancing: none                    # preserves trained router bias without shifting during RL
+
+# --- Parallelism ---
+expert_parallel_size: 8                # overridden to 4 on B200:4 by run_modal.py
+fp32_grad_reduce: true
+
+# --- Dataset (local JSONL on Modal Volume, or private HF repo scarionn/hwe-rl-nemotron-onpolicy-offline-grpo) ---
+dataset:
+  - /mnt/halo/datasets/nemotron-onpolicy-offline-grpo/train.jsonl
+test_size: 0.05
+
+# --- Offline GRPO Hyperparameters ---
+loss_type: dapo
+advantage_method: quantile_norm
+best_completion_emphasis: 1.5          # +50% weight on best Verilator-clean strict-diff completion in each group
+drop_degenerate_groups: true           # drop all-tied groups so they never dilute DAPO denominator
+initial_min_log_prob: -0.5             # schedules to -3.0
+use_chunked_grpo_logprobs: true        # vocab-chunked log-probs (no [B, T, 131k] logits plane)
+
+# --- LoRA ---
+use_peft: true
+lora_r: 32
+lora_alpha: 64
+use_rslora: false
+lora_dropout: 0.0
+lora_target_modules:
+  - q_proj
+  - k_proj
+  - v_proj
+  - o_proj
+  - in_proj
+  - out_proj
+  - up_proj
+  - down_proj
+merge_expert_lora_on_save: true
+
+# --- Training ---
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 4         # overridden to 8 on B200:4 -> 32 completions/step
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+num_train_epochs: 2.0
+learning_rate: 3.0e-06
+weight_decay: 0.01
+lr_scheduler_type: cosine
+warmup_steps: 10
+seed: 42
+data_seed: 42
+
+# --- Sequence Lengths (env_rl/train p98 <= 40,960 tokens; zero left-truncation) ---
+max_prompt_length: 40960
+max_completion_length: 8192
+
+# --- Output ---
+output_dir: /outputs/hwe-rl-nemotron-stage2b-onpolicy-grpo
+save_strategy: epoch
+eval_strategy: epoch
+save_total_limit: 2
+save_only_model: true
+generate_eval_examples: false
+logging_steps: 1
+logging_first_step: true
+report_to: none
+dataloader_num_workers: 2
+remove_unused_columns: false
+dataloader_drop_last: true
+
+# --- Tokens ---
+pad_token: <unk>
