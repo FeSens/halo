@@ -5,13 +5,13 @@ update this file in the same commit as the manifest, and state no number here th
 
 ## Track
 
-- Track: `ft-gpt-oss`
-- Model: `openai/gpt-oss-20b`
+- Track: `ft-nemotron`
+- Model: `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16`
 - Category (optimization tracks): n/a
 - Reference row (optimization tracks): n/a
 - Best-use tracks: `nebius`, `modal`
 - Team lead: `@FeSens`
-- Branch of the public fork that holds the final code: `work`
+- Branch of the public fork that holds the final code: `ft-nemotron`
 
 ## What changed and why
 

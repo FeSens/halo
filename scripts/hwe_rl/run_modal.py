@@ -62,9 +62,42 @@ STAGE_SPECS = {
         "stage2b-offline-grpo",
         [],
     ),
+    "nemotron-sft": (
+        "scripts/training/sft.py",
+        "scripts/hwe_rl/configs/nemotron_stage1_sft_b200_ep8_lora.yaml",
+        "nemotron-stage1-sft",
+        [],
+    ),
+    "nemotron-smpo": (
+        "scripts/training/preference/smpo.py",
+        "scripts/hwe_rl/configs/nemotron_stage2_smpo_b200_ep8_lora.yaml",
+        "nemotron-stage2-smpo",
+        [],
+    ),
+    "nemotron-offline-grpo": (
+        "scripts/training/grpo/offline.py",
+        "scripts/hwe_rl/configs/nemotron_stage2b_offline_grpo_b200_ep8_lora.yaml",
+        "nemotron-stage2b-offline-grpo",
+        [],
+    ),
 }
 
-app = modal.App("halo-hwe-rl-gptoss20b")
+app = modal.App("halo-hwe-rl")
+
+
+def _resolve_ckpt_dir(model_path: str) -> str:
+    """If model_path is a local run dir holding checkpoint-<N> subdirs without a root config.json, return the latest."""
+    if not model_path:
+        return model_path
+    p = Path(model_path)
+    if p.is_dir() and not (p / "config.json").exists():
+        ckpts = sorted(
+            (c for c in p.glob("checkpoint-*") if c.is_dir() and c.name.split("-")[-1].isdigit()),
+            key=lambda c: int(c.name.split("-")[-1]),
+        )
+        if ckpts:
+            return str(ckpts[-1])
+    return model_path
 
 train_image = (
     modal.Image.from_registry("public.ecr.aws/whitecircle/halo:blackwell-1.3.0")
@@ -124,6 +157,9 @@ def run_stage_b200(
     if stage not in STAGE_SPECS:
         raise ValueError(f"Unknown stage {stage!r}; choose from {sorted(STAGE_SPECS)}")
 
+    volume.reload()
+    resolved_model_path = _resolve_ckpt_dir(model_path)
+
     script_rel, cfg_rel, default_name, stage_extra = STAGE_SPECS[stage]
     run_name = output_name or (f"smoke-{default_name}" if smoke else default_name)
     out_dir = Path("/mnt/halo/checkpoints") / run_name
@@ -144,8 +180,8 @@ def run_stage_b200(
         "--report_to=none",
         *stage_extra,
     ]
-    if model_path:
-        cmd.append(f"--model_name_or_path={model_path}")
+    if resolved_model_path:
+        cmd.append(f"--model_name_or_path={resolved_model_path}")
     if smoke:
         cmd.extend([
             "--max_steps=5",
@@ -214,12 +250,13 @@ def run_stage_b200(
 )
 def eval_checkpoint_b200(
     model_path: str,
+    family: str = "nemotron",
     out_name: str = "eval_3seed.json",
     eval_split: str = "test",
     max_tasks: int = 40,
     seeds: str = "42,43,44",
-    reasoning_effort: str = "low",
-    max_tokens: int = 6144,
+    reasoning_effort: str = "",
+    max_tokens: int = 12288,
     concurrency: int = 8,
 ) -> dict:
     import json
@@ -227,6 +264,7 @@ def eval_checkpoint_b200(
     from huggingface_hub import hf_hub_download
 
     volume.reload()
+    model_path = _resolve_ckpt_dir(model_path)
     eval_dir = Path("/mnt/halo/evals")
     eval_dir.mkdir(parents=True, exist_ok=True)
 
@@ -246,16 +284,29 @@ def eval_checkpoint_b200(
         )
 
     vllm_log = Path("/tmp/vllm_eval.log")
-    vllm_cmd = [
-        "vllm", "serve", model_path,
-        "--host", "127.0.0.1",
-        "--port", "8000",
-        "--max-model-len", "57344",
-        "--gpu-memory-utilization", "0.90",
-        "--chat-template", "/workspace/jinja-templates/gpt-oss/gpt-oss-harmony.jinja",
-        "--reasoning-parser-plugin", "/opt/gpt_oss_reasoning_parser.py",
-        "--reasoning-parser", "openai_gptoss",
-    ]
+    if family == "nemotron":
+        vllm_cmd = [
+            "vllm", "serve", model_path,
+            "--host", "127.0.0.1",
+            "--port", "8000",
+            "--max-model-len", "65536",
+            "--gpu-memory-utilization", "0.90",
+            "--mamba-ssm-cache-dtype", "float32",
+            "--enable-auto-tool-choice",
+            "--tool-call-parser", "qwen3_coder",
+            "--reasoning-parser", "nemotron_v3",
+        ]
+    else:
+        vllm_cmd = [
+            "vllm", "serve", model_path,
+            "--host", "127.0.0.1",
+            "--port", "8000",
+            "--max-model-len", "57344",
+            "--gpu-memory-utilization", "0.90",
+            "--chat-template", "/workspace/jinja-templates/gpt-oss/gpt-oss-harmony.jinja",
+            "--reasoning-parser-plugin", "/opt/gpt_oss_reasoning_parser.py",
+            "--reasoning-parser", "openai_gptoss",
+        ]
     print("[eval_modal] Starting vLLM:", " ".join(vllm_cmd), flush=True)
     log_fh = open(vllm_log, "w", encoding="utf-8")
     srv = subprocess.Popen(vllm_cmd, stdout=log_fh, stderr=subprocess.STDOUT)
@@ -273,7 +324,7 @@ def eval_checkpoint_b200(
                         break
             except Exception:
                 pass
-            if time.monotonic() - t0 > 480:
+            if time.monotonic() - t0 > 600:
                 print(vllm_log.read_text(encoding="utf-8", errors="replace")[-4000:], flush=True)
                 raise TimeoutError("Timed out waiting for vLLM health")
             time.sleep(3)
@@ -287,11 +338,12 @@ def eval_checkpoint_b200(
             "--seeds", seeds,
             "--max-tasks", str(max_tasks),
             "--max-tokens", str(max_tokens),
-            "--reasoning-effort", reasoning_effort,
             "--concurrency", str(concurrency),
             "--timeout", "360",
             "--output-json", str(out_json),
         ]
+        if reasoning_effort:
+            eval_cmd.extend(["--reasoning-effort", reasoning_effort])
         print("[eval_modal] Running:", " ".join(eval_cmd), flush=True)
         subprocess.run(eval_cmd, check=True)
         volume.commit()
@@ -329,20 +381,24 @@ def main(
 @app.local_entrypoint()
 def eval_main(
     model_path: str,
+    family: str = "nemotron",
     out_name: str = "eval_3seed.json",
     eval_split: str = "test",
     max_tasks: int = 40,
     seeds: str = "42,43,44",
-    reasoning_effort: str = "low",
+    reasoning_effort: str = "",
+    max_tokens: int = 12288,
     concurrency: int = 8,
 ) -> None:
     res = eval_checkpoint_b200.remote(
         model_path=model_path,
+        family=family,
         out_name=out_name,
         eval_split=eval_split,
         max_tasks=max_tasks,
         seeds=seeds,
         reasoning_effort=reasoning_effort,
+        max_tokens=max_tokens,
         concurrency=concurrency,
     )
     print("[eval_modal] AGGREGATE:", res)

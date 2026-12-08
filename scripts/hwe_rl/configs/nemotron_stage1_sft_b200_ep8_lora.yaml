@@ -1,0 +1,82 @@
+# Stage 1 LoRA SFT — NVIDIA Nemotron 3.5 Lightning (31.6B / 3B active, hybrid Mamba-2 + MoE, text-only).
+# Target hardware: 8x B200 / B300 (Blackwell, public.ecr.aws/whitecircle/halo:blackwell-1.3.0).
+# LoRA r=32 (rsLoRA) across attention (6 layers), Mamba-2 in/out_proj (23 layers), and all 128 routed experts
+# (23 layers, native EP grouped adapters). merge_expert_lora_on_save folds both halves into a clean 59 GiB
+# servable HF checkpoint for Stage 2 SMPO, Stage 2b Offline GRPO, and vLLM serving.
+#
+# Launch on 8x B200 (Modal or Nebius):
+#   torchrun --nproc_per_node=8 scripts/training/sft.py scripts/hwe_rl/configs/nemotron_stage1_sft_b200_ep8_lora.yaml
+
+# --- Model ---
+model_name_or_path: nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16
+moe_balancing: bias_update             # updates fp32 gate.e_score_correction_bias; exported with checkpoint
+
+# --- Dataset ---
+dataset:
+  - scarionn/hwe-rl-halo-sft
+conversation_field: prompt
+tools_field: tools
+train_on_completions_only: true
+dataset_num_proc: 16
+
+# --- Parallelism (EP=8: 128 routed experts -> 16/rank, one NVLink dispatch group) ---
+expert_parallel_size: 8
+fp32_grad_reduce: true                 # LoRA-cheap (adapter grads only)
+
+# --- LoRA (attention + Mamba-2 + native grouped MoE experts; folds on save into BF16 HF checkpoint) ---
+use_peft: true
+lora_r: 32                             # multiple of 8 for grouped GEMM stride
+lora_alpha: 64                         # scaling = alpha/r = 2.0 (matches Halo official Lightning LoRA recipe)
+use_rslora: false
+lora_dropout: 0.0
+lora_target_modules:
+  # Attention (6/52 layers)
+  - q_proj
+  - k_proj
+  - v_proj
+  - o_proj
+  # Mamba-2 (23/52 layers; conv1d intentionally excluded)
+  - in_proj
+  - out_proj
+  # Routed MoE experts (128 x 23 layers -> native EP grouped LoRA)
+  - up_proj
+  - down_proj
+merge_expert_lora_on_save: true
+
+# --- Sequence Length & Packing (FLCE is default-on for text-only nemotron_h) ---
+packing: true
+max_length: 32768
+
+# --- Training Schedule ---
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 4         # 8 GPUs x 1 x 4 = 32 packed 32K sequences/step
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+num_train_epochs: 2.0
+learning_rate: 1.0e-04
+lr_scheduler_type: cosine
+warmup_steps: 20
+weight_decay: 0.01
+max_grad_norm: 1.0
+seed: 42
+data_seed: 42
+
+# --- Checkpointing & Eval ---
+output_dir: /outputs/hwe-rl-nemotron-stage1-sft
+save_strategy: epoch
+eval_strategy: steps
+eval_steps: 45
+save_total_limit: 2
+save_only_model: true
+generate_eval_examples: false
+logging_steps: 1
+logging_first_step: true
+report_to: none
+remove_unused_columns: false
+dataloader_num_workers: 2
+
+# --- Tokens & Chat Template ---
+pad_token: <unk>
+assistant_message_template: "<|im_start|>assistant\n"

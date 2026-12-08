@@ -1,0 +1,79 @@
+# Stage 2 LoRA SMPO (reference-free preference optimization) — NVIDIA Nemotron 3.5 Lightning (EP=8).
+# Starts from the merged Stage 1 LoRA SFT checkpoint via --model_name_or_path=<stage1_ckpt>.
+# Trains on pure Tier-1 V2 verified RTL unified-diff preference pairs (scarionn/hwe-rl-halo-dpo-code-gold).
+#
+# Launch on 8x B200:
+#   torchrun --nproc_per_node=8 scripts/training/preference/smpo.py \
+#     scripts/hwe_rl/configs/nemotron_stage2_smpo_b200_ep8_lora.yaml \
+#     --model_name_or_path=/mnt/halo/checkpoints/nemotron-stage1-sft/checkpoint-...
+
+# --- Model ---
+model_name_or_path: nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16
+moe_balancing: bias_update
+
+# --- Parallelism ---
+expert_parallel_size: 8
+fp32_grad_reduce: true
+
+# --- Dataset ---
+dataset: scarionn/hwe-rl-halo-dpo-code-gold
+
+# --- SMPO Hyperparameters ---
+beta: 1.0
+target_margin: 0.4
+initial_margin: 0.2
+chosen_sft_ratio: 0.75
+loss_type: smooth_lower_bound
+
+# --- LoRA ---
+use_peft: true
+lora_r: 32
+lora_alpha: 64
+use_rslora: false
+lora_dropout: 0.0
+lora_target_modules:
+  - q_proj
+  - k_proj
+  - v_proj
+  - o_proj
+  - in_proj
+  - out_proj
+  - up_proj
+  - down_proj
+merge_expert_lora_on_save: true
+
+# --- Training ---
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 4         # 8 GPUs x 1 x 4 = 32 pairs/step
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+num_train_epochs: 2
+learning_rate: 5.0e-06
+lr_scheduler_type: cosine
+warmup_steps: 10
+weight_decay: 0.01
+max_grad_norm: 1.0
+seed: 42
+data_seed: 42
+
+# --- Sequence Lengths ---
+max_length: 32768
+max_prompt_length: 26500
+generate_eval_examples: false
+
+# --- Output ---
+output_dir: /outputs/hwe-rl-nemotron-stage2-smpo
+save_strategy: epoch
+eval_strategy: steps
+eval_steps: 25
+save_total_limit: 2
+save_only_model: true
+logging_steps: 1
+logging_first_step: true
+report_to: none
+dataloader_num_workers: 2
+
+# --- Tokens ---
+pad_token: <unk>

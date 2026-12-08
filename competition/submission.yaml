@@ -23,7 +23,7 @@ schema: 1
 #   optimization    opt-<model>   make Halo train that model faster or with less memory
 #   post-training   ft-<model>    post-train that model with Halo so it gets better at something useful
 # The models: gpt-oss, gemma, mistral, inkling, nemotron, hf, meta.
-track: "ft-gpt-oss"
+track: "ft-nemotron"
 
 # Best-use tracks this project also enters, one per partner platform you used:
 #   modal, baseten, nebius (Token Factory), openrouter, firecrawl, lovable, white-circle
@@ -31,10 +31,10 @@ track: "ft-gpt-oss"
 partner_tracks: ["nebius", "modal"]
 
 # One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
-title: "HWE-RL: Post-Training GPT-OSS-20B for Verifiable RISC-V RTL Optimization and Auto-Research"
+title: "HWE-RL: Post-Training Nemotron-3.5-Lightning-30B-A3B for Verifiable RISC-V RTL Optimization and EDA Auto-Research"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
-description: "Post-training openai/gpt-oss-20b with Halo (SFT -> 3-slot parallel DPO / Offline GRPO -> Async Multi-Turn Environmental GRPO) on verifiable RV32IM RISC-V RTL optimization, formal/cosim bug repair, and log-driven Auto-Research."
+description: "Post-training nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16 with Halo (EP8 LoRA SFT -> LoRA SMPO -> Verilator-Verified Offline GRPO) on verifiable RV32IM RISC-V RTL optimization, formal/cosim bug repair, and log-driven Auto-Research."
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it
@@ -165,4 +165,4 @@ limitations: ""     # free form: where it does not help, what it costs, what you
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.
 extra:
-  model: "openai/gpt-oss-20b"
+  model: "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16"

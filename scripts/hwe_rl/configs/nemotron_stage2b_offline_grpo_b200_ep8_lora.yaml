@@ -1,0 +1,79 @@
+# Stage 2b LoRA Offline GRPO — NVIDIA Nemotron 3.5 Lightning (EP=8, DAPO objective, chunked logprobs).
+# Starts from merged Stage 1 SFT or Stage 2 SMPO checkpoint via --model_name_or_path=<ckpt>.
+# Trains on 3-slot parallel hardware rollout groups with continuous RLVR rewards (or fresh Verilator-graded
+# on-policy Nemotron rollouts from env_rl/train.jsonl).
+#
+# Launch on 8x B200:
+#   torchrun --nproc_per_node=8 scripts/training/grpo/offline.py \
+#     scripts/hwe_rl/configs/nemotron_stage2b_offline_grpo_b200_ep8_lora.yaml \
+#     --model_name_or_path=/mnt/halo/checkpoints/nemotron-stage2-smpo/checkpoint-...
+
+# --- Model ---
+model_name_or_path: nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16
+moe_balancing: none                    # preserves trained router bias without shifting during RL
+
+# --- Parallelism ---
+expert_parallel_size: 8
+fp32_grad_reduce: true
+
+# --- Dataset ---
+dataset:
+  - scarionn/hwe-rl-halo-offline-grpo
+
+# --- Offline GRPO Hyperparameters ---
+loss_type: dapo
+initial_min_log_prob: -0.5
+use_chunked_grpo_logprobs: true
+
+# --- LoRA ---
+use_peft: true
+lora_r: 32
+lora_alpha: 64
+use_rslora: false
+lora_dropout: 0.0
+lora_target_modules:
+  - q_proj
+  - k_proj
+  - v_proj
+  - o_proj
+  - in_proj
+  - out_proj
+  - up_proj
+  - down_proj
+merge_expert_lora_on_save: true
+
+# --- Training ---
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 4
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+num_train_epochs: 2.0
+learning_rate: 3.0e-06
+weight_decay: 0.01
+lr_scheduler_type: cosine
+warmup_steps: 10
+seed: 42
+data_seed: 42
+
+# --- Sequence Lengths ---
+max_prompt_length: 28000
+max_completion_length: 12000
+
+# --- Output ---
+output_dir: /outputs/hwe-rl-nemotron-stage2b-offline-grpo
+save_strategy: epoch
+eval_strategy: epoch
+save_total_limit: 2
+save_only_model: true
+generate_eval_examples: false
+logging_steps: 1
+logging_first_step: true
+report_to: none
+dataloader_num_workers: 2
+remove_unused_columns: false
+dataloader_drop_last: true
+
+# --- Tokens ---
+pad_token: <unk>
