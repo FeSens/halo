@@ -92,6 +92,7 @@ def call_openai_chat_full(
     timeout: float,
     reasoning_effort: str | None = None,
     tools: list[dict[str, Any]] | None = None,
+    disable_thinking: bool = False,
 ) -> dict[str, Any]:
     url = base_url.rstrip("/") + "/chat/completions"
     payload: dict[str, Any] = {
@@ -103,6 +104,8 @@ def call_openai_chat_full(
     }
     if reasoning_effort:
         payload["reasoning_effort"] = reasoning_effort
+    if disable_thinking:
+        payload["chat_template_kwargs"] = {"enable_thinking": False}
     if tools:
         payload["tools"] = tools
         payload["tool_choice"] = "auto"
@@ -413,6 +416,7 @@ def eval_one_task(
     run_formal: bool,
     run_cosim: bool,
     reasoning_effort: str | None = None,
+    disable_thinking: bool = False,
 ) -> dict[str, Any]:
     msgs = build_eval_prompt(task)
     try:
@@ -426,6 +430,7 @@ def eval_one_task(
             max_tokens=max_tokens,
             timeout=timeout,
             reasoning_effort=reasoning_effort,
+            disable_thinking=disable_thinking,
         )
     except Exception as exc:
         return {
@@ -488,6 +493,7 @@ def main() -> None:
     ap.add_argument("--temperature", type=float, default=0.6)
     ap.add_argument("--max-tokens", type=int, default=6144)
     ap.add_argument("--reasoning-effort", choices=("low", "medium", "high"), default=None)
+    ap.add_argument("--disable-thinking", action="store_true", help="Pass chat_template_kwargs={'enable_thinking': False} (Nemotron/Qwen non-thinking mode).")
     ap.add_argument("--max-tasks", type=int, default=40)
     ap.add_argument("--concurrency", type=int, default=8)
     ap.add_argument("--timeout", type=float, default=240.0)
@@ -508,7 +514,7 @@ def main() -> None:
     print(
         f"[eval_hwe_rtl] model={args.model} tasks={len(selected)} "
         f"(repair={sum(t.get('task_mode')=='repair' for t in selected)}) seeds={seeds} "
-        f"reasoning_effort={args.reasoning_effort}"
+        f"reasoning_effort={args.reasoning_effort} disable_thinking={args.disable_thinking}"
     )
 
     per_seed_summaries = []
@@ -531,6 +537,7 @@ def main() -> None:
                     run_formal=args.run_formal,
                     run_cosim=args.run_cosim,
                     reasoning_effort=args.reasoning_effort,
+                    disable_thinking=args.disable_thinking,
                 )
                 for t in selected
             ]
@@ -575,6 +582,7 @@ def main() -> None:
     agg = {
         "model": args.model,
         "reasoning_effort": args.reasoning_effort,
+        "disable_thinking": args.disable_thinking,
         "n_tasks": len(selected),
         "repeats": len(seeds),
         "mean_strict_git_apply_rate": round(statistics.fmean(x["strict_git_apply_rate"] for x in per_seed_summaries), 4),

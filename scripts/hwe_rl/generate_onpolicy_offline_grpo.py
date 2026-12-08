@@ -51,6 +51,7 @@ def rollout_one_task(
     max_tokens: int,
     timeout: float,
     reasoning_effort: str | None = None,
+    disable_thinking: bool = False,
 ) -> dict[str, Any] | None:
     msgs = build_eval_prompt(task)
     rtl_files = json.loads(task["rtl_files_json"])
@@ -70,6 +71,7 @@ def rollout_one_task(
                 max_tokens=max_tokens,
                 timeout=timeout,
                 reasoning_effort=reasoning_effort,
+                disable_thinking=disable_thinking,
             )
         except Exception:
             stats["api_err"] += 1
@@ -131,6 +133,7 @@ def main() -> None:
     ap.add_argument("--concurrency", type=int, default=8)
     ap.add_argument("--timeout", type=float, default=300.0)
     ap.add_argument("--reasoning-effort", choices=("low", "medium", "high"), default=None)
+    ap.add_argument("--disable-thinking", action="store_true", help="Pass chat_template_kwargs={'enable_thinking': False}.")
     ap.add_argument("--keep-degenerate", action="store_true", help="Keep all-tied groups (default: drop them).")
     args = ap.parse_args()
 
@@ -176,6 +179,7 @@ def main() -> None:
                 max_tokens=args.max_tokens,
                 timeout=args.timeout,
                 reasoning_effort=args.reasoning_effort,
+                disable_thinking=args.disable_thinking,
             )
             for t in tasks
         ]

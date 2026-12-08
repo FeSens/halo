@@ -317,6 +317,7 @@ def eval_checkpoint_b200(
     max_tasks: int = 40,
     seeds: str = "42,43,44",
     reasoning_effort: str = "",
+    disable_thinking: bool = False,
     max_tokens: int = 12288,
     concurrency: int = 8,
 ) -> dict:
@@ -385,7 +386,7 @@ def eval_checkpoint_b200(
                         break
             except Exception:
                 pass
-            if time.monotonic() - t0 > 600:
+            if time.monotonic() - t0 > 900:
                 print(vllm_log.read_text(encoding="utf-8", errors="replace")[-4000:], flush=True)
                 raise TimeoutError("Timed out waiting for vLLM health")
             time.sleep(3)
@@ -405,6 +406,8 @@ def eval_checkpoint_b200(
         ]
         if reasoning_effort:
             eval_cmd.extend(["--reasoning-effort", reasoning_effort])
+        if disable_thinking:
+            eval_cmd.append("--disable-thinking")
         print("[eval_modal] Running:", " ".join(eval_cmd), flush=True)
         subprocess.run(eval_cmd, check=True)
         volume.commit()
@@ -437,6 +440,7 @@ def generate_rollouts_b200(
     max_tokens: int = 6144,
     max_tasks: int = 0,
     concurrency: int = 12,
+    disable_thinking: bool = True,
     push_dataset_repo: str = "",
 ) -> dict:
     import json
@@ -496,7 +500,7 @@ def generate_rollouts_b200(
                         break
             except Exception:
                 pass
-            if time.monotonic() - t0 > 600:
+            if time.monotonic() - t0 > 900:
                 print(vllm_log.read_text(encoding="utf-8", errors="replace")[-4000:], flush=True)
                 raise TimeoutError("Timed out waiting for vLLM health")
             time.sleep(3)
@@ -514,6 +518,8 @@ def generate_rollouts_b200(
             "--max-tasks", str(max_tasks),
             "--concurrency", str(concurrency),
         ]
+        if disable_thinking:
+            gen_cmd.append("--disable-thinking")
         print("[rollouts_modal] Running:", " ".join(gen_cmd), flush=True)
         subprocess.run(gen_cmd, check=True)
         volume.commit()
@@ -572,6 +578,7 @@ def eval_main(
     max_tasks: int = 40,
     seeds: str = "42,43,44",
     reasoning_effort: str = "",
+    disable_thinking: bool = False,
     max_tokens: int = 12288,
     concurrency: int = 8,
 ) -> None:
@@ -583,6 +590,7 @@ def eval_main(
         max_tasks=max_tasks,
         seeds=seeds,
         reasoning_effort=reasoning_effort,
+        disable_thinking=disable_thinking,
         max_tokens=max_tokens,
         concurrency=concurrency,
     )
@@ -599,6 +607,7 @@ def rollouts_main(
     max_tokens: int = 6144,
     max_tasks: int = 0,
     concurrency: int = 12,
+    disable_thinking: bool = True,
     push_dataset_repo: str = "",
 ) -> None:
     res = generate_rollouts_b200.remote(
@@ -610,6 +619,7 @@ def rollouts_main(
         max_tokens=max_tokens,
         max_tasks=max_tasks,
         concurrency=concurrency,
+        disable_thinking=disable_thinking,
         push_dataset_repo=push_dataset_repo,
     )
     print("[rollouts_modal] SUMMARY:", res)
