@@ -1,0 +1,13 @@
+{
+  "model": "nemotron",
+  "gsm8k_n": 100,
+  "gsm8k_acc": 0.98,
+  "gsm8k_mean_tokens": 530.6,
+  "mmlu_n": 100,
+  "mmlu_subjects": [
+    "college_computer_science",
+    "electrical_engineering"
+  ],
+  "mmlu_acc": 0.87,
+  "mmlu_mean_tokens": 810.0
+}
