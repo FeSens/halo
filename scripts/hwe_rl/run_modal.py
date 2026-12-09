@@ -711,6 +711,166 @@ def generate_hindsight_think_b200(
         log_fh.close()
 
 
+@app.function(
+    image=eval_image,
+    gpu="B200:1",
+    volumes={"/mnt/halo": volume},
+    secrets=[modal.Secret.from_name("huggingface-secret")],
+    timeout=3 * 3600,
+)
+def eval_agent_b200(
+    model_path: str,
+    out_name: str = "eval_agent_3seed.json",
+    eval_split: str = "test",
+    max_tasks: int = 40,
+    seeds: str = "42,43,44",
+    max_turns: int = 10,
+    max_tokens: int = 3072,
+    temperature: float = 0.6,
+    concurrency: int = 8,
+    disable_thinking: bool = False,
+    save_traj_subdir: str = "",
+    push_dataset_repo: str = "",
+) -> dict:
+    import json
+    import urllib.request
+    from huggingface_hub import HfApi, hf_hub_download
+
+    volume.reload()
+    model_path = _resolve_ckpt_dir(model_path)
+    eval_dir = Path("/mnt/halo/evals")
+    eval_dir.mkdir(parents=True, exist_ok=True)
+
+    if eval_split == "test":
+        data_file = hf_hub_download(
+            repo_id="scarionn/hwe-rl-halo-eval",
+            filename="env_rl_test.jsonl",
+            repo_type="dataset",
+            token=os.environ["HF_TOKEN"],
+        )
+    else:
+        data_file = hf_hub_download(
+            repo_id="scarionn/hwe-rl-halo-env-rl",
+            filename=f"{eval_split}.jsonl",
+            repo_type="dataset",
+            token=os.environ["HF_TOKEN"],
+        )
+
+    vllm_log = Path("/tmp/vllm_agent_eval.log")
+    vllm_cmd = [
+        "vllm", "serve", model_path,
+        "--host", "127.0.0.1",
+        "--port", "8000",
+        "--max-model-len", "65536",
+        "--gpu-memory-utilization", "0.90",
+        "--mamba-ssm-cache-dtype", "float32",
+        "--enable-auto-tool-choice",
+        "--tool-call-parser", "qwen3_coder",
+        "--reasoning-parser", "nemotron_v3",
+    ]
+    print("[eval_agent_modal] Starting vLLM:", " ".join(vllm_cmd), flush=True)
+    log_fh = open(vllm_log, "w", encoding="utf-8")
+    srv = subprocess.Popen(vllm_cmd, stdout=log_fh, stderr=subprocess.STDOUT)
+
+    try:
+        t0 = time.monotonic()
+        while True:
+            if srv.poll() is not None:
+                print(vllm_log.read_text(encoding="utf-8", errors="replace")[-4000:], flush=True)
+                raise RuntimeError(f"vLLM exited early with code {srv.returncode}")
+            try:
+                with urllib.request.urlopen("http://127.0.0.1:8000/health", timeout=2) as r:
+                    if r.status == 200:
+                        print(f"[eval_agent_modal] vLLM healthy in {time.monotonic() - t0:.1f}s", flush=True)
+                        break
+            except Exception:
+                pass
+            if time.monotonic() - t0 > 900:
+                print(vllm_log.read_text(encoding="utf-8", errors="replace")[-4000:], flush=True)
+                raise TimeoutError("Timed out waiting for vLLM health")
+            time.sleep(3)
+
+        out_json = eval_dir / out_name
+        cmd = [
+            sys.executable, "-u", "/workspace/scripts/hwe_rl/eval_hwe_rtl_agent.py",
+            "--model", model_path,
+            "--base-url", "http://127.0.0.1:8000/v1",
+            "--eval-data", data_file,
+            "--seeds", seeds,
+            "--max-tasks", str(max_tasks),
+            "--max-turns", str(max_turns),
+            "--max-tokens", str(max_tokens),
+            "--temperature", str(temperature),
+            "--concurrency", str(concurrency),
+            "--output-json", str(out_json),
+        ]
+        if disable_thinking:
+            cmd.append("--disable-thinking")
+        traj_dir = None
+        if save_traj_subdir:
+            traj_dir = Path("/mnt/halo/datasets") / save_traj_subdir
+            traj_dir.mkdir(parents=True, exist_ok=True)
+            cmd.extend(["--save-trajectories", str(traj_dir / "trajectories.jsonl")])
+
+        print("[eval_agent_modal] Running:", " ".join(cmd), flush=True)
+        subprocess.run(cmd, check=True)
+        volume.commit()
+
+        agg = json.loads(out_json.read_text(encoding="utf-8"))
+        summary = {k: v for k, v in agg.items() if k != "records"}
+        if push_dataset_repo and traj_dir is not None:
+            api = HfApi(token=os.environ["HF_TOKEN"])
+            api.create_repo(repo_id=push_dataset_repo, repo_type="dataset", private=True, exist_ok=True)
+            api.upload_folder(
+                folder_path=str(traj_dir),
+                repo_id=push_dataset_repo,
+                repo_type="dataset",
+                commit_message=f"Upload multi-turn Verilator agent trajectories ({summary['mean_verilator_pass_rate']})",
+            )
+            summary["pushed_dataset_url"] = f"https://huggingface.co/datasets/{push_dataset_repo}"
+        return summary
+    finally:
+        if srv.poll() is None:
+            srv.terminate()
+            try:
+                srv.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                srv.kill()
+        log_fh.close()
+
+
+@app.local_entrypoint()
+def eval_agent_main(
+    model_path: str,
+    out_name: str = "eval_agent_3seed.json",
+    eval_split: str = "test",
+    max_tasks: int = 40,
+    seeds: str = "42,43,44",
+    max_turns: int = 10,
+    max_tokens: int = 3072,
+    temperature: float = 0.6,
+    concurrency: int = 8,
+    disable_thinking: bool = False,
+    save_traj_subdir: str = "",
+    push_dataset_repo: str = "",
+) -> None:
+    res = eval_agent_b200.remote(
+        model_path=model_path,
+        out_name=out_name,
+        eval_split=eval_split,
+        max_tasks=max_tasks,
+        seeds=seeds,
+        max_turns=max_turns,
+        max_tokens=max_tokens,
+        temperature=temperature,
+        concurrency=concurrency,
+        disable_thinking=disable_thinking,
+        save_traj_subdir=save_traj_subdir,
+        push_dataset_repo=push_dataset_repo,
+    )
+    print("[eval_agent_modal] AGGREGATE:", res)
+
+
 @app.local_entrypoint()
 def main(
     stage: str = "sft",
