@@ -15,9 +15,9 @@ moe_balancing: none
 expert_parallel_size: 8                # overridden to 4 on B200:4 by run_modal.py
 fp32_grad_reduce: true
 
-# --- Dataset (100% pure on-policy turn-level groups on Modal Volume) ---
+# --- Dataset (100% pure on-policy turn-level groups on HuggingFace) ---
 dataset:
-  - /mnt/halo/datasets/nemotron-stage3b-tool-grpo/train.jsonl
+  - scarionn/hwe-rl-nemotron-tool-grpo
 tools_field: tools
 test_size: 0.05
 

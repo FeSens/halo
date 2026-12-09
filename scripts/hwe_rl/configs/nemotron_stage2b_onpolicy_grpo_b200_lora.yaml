@@ -16,9 +16,9 @@ moe_balancing: none                    # preserves trained router bias without s
 expert_parallel_size: 8                # overridden to 4 on B200:4 by run_modal.py
 fp32_grad_reduce: true
 
-# --- Dataset (local JSONL on Modal Volume, or private HF repo scarionn/hwe-rl-nemotron-onpolicy-offline-grpo) ---
+# --- Dataset (HuggingFace dataset scarionn/hwe-rl-nemotron-think-onpolicy-grpo) ---
 dataset:
-  - /mnt/halo/datasets/nemotron-think-onpolicy-grpo/train.jsonl
+  - scarionn/hwe-rl-nemotron-think-onpolicy-grpo
 test_size: 0.05
 
 # --- Offline GRPO Hyperparameters ---

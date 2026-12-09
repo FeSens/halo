@@ -1077,6 +1077,57 @@ def rollouts_main(
     print("[rollouts_modal] SUMMARY:", res)
 
 
+@app.function(
+    image=modal.Image.debian_slim(python_version="3.12").pip_install("huggingface_hub", "hf_transfer"),
+    cpu=4.0,
+    memory=8192,
+    volumes={"/mnt/halo": volume},
+    secrets=[modal.Secret.from_name("huggingface-secret")],
+    timeout=3600,
+    env={"HF_HUB_ENABLE_HF_TRANSFER": "1"},
+)
+def push_ckpt_cpu(
+    ckpt_path: str,
+    push_repo: str,
+    private: bool = True,
+    commit_message: str = "Upload Halo 1.3.0 Nemotron-3.5-Lightning checkpoint",
+) -> dict:
+    from huggingface_hub import HfApi
+
+    volume.reload()
+    resolved = Path(_resolve_ckpt_dir(ckpt_path))
+    if not resolved.is_dir():
+        raise FileNotFoundError(f"Checkpoint directory not found: {resolved}")
+    api = HfApi(token=os.environ["HF_TOKEN"])
+    api.create_repo(repo_id=push_repo, repo_type="model", private=private, exist_ok=True)
+    api.upload_folder(
+        folder_path=str(resolved),
+        repo_id=push_repo,
+        repo_type="model",
+        ignore_patterns=["*.pt", "rng_state_*", "resume_adapter/**", "optimizer*", "scheduler*"],
+        commit_message=commit_message,
+    )
+    url = f"https://huggingface.co/{push_repo}"
+    print(f"[push_ckpt_cpu] Uploaded {resolved} -> {url} (private={private})", flush=True)
+    return {"ckpt_path": str(resolved), "repo": push_repo, "private": private, "url": url}
+
+
+@app.local_entrypoint()
+def push_ckpt_main(
+    ckpt_path: str,
+    push_repo: str,
+    private: bool = True,
+    commit_message: str = "Upload Halo 1.3.0 Nemotron-3.5-Lightning final champion checkpoint (Stage 4 Tool-RFT v2 Ep2 ckpt-70)",
+) -> None:
+    res = push_ckpt_cpu.remote(
+        ckpt_path=ckpt_path,
+        push_repo=push_repo,
+        private=private,
+        commit_message=commit_message,
+    )
+    print("[push_ckpt_cpu] RESULT:", res)
+
+
 @app.local_entrypoint()
 def hindsight_main(
     model_path: str = "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",

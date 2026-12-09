@@ -578,12 +578,46 @@ def run_agent_episode(
     }
 
 
+def _resolve_eval_data_text(spec: str) -> str:
+    """Read eval JSONL from a local path or `hf://<owner>/<repo>/<filename>`."""
+    if spec.startswith("hf://"):
+        parts = spec[len("hf://") :].split("/", 2)
+        if len(parts) != 3:
+            raise ValueError(f"Expected hf://<owner>/<repo>/<filename>, got {spec!r}")
+        repo_id = f"{parts[0]}/{parts[1]}"
+        filename = parts[2]
+        try:
+            from huggingface_hub import hf_hub_download  # type: ignore
+
+            local_path = hf_hub_download(
+                repo_id=repo_id,
+                filename=filename,
+                repo_type="dataset",
+                token=os.environ.get("HF_TOKEN") or None,
+            )
+            return Path(local_path).read_text(encoding="utf-8")
+        except Exception:
+            url = f"https://huggingface.co/datasets/{repo_id}/resolve/main/{filename}"
+            headers = {"User-Agent": "halo-hwe-rl-eval/1.0"}
+            tok = os.environ.get("HF_TOKEN")
+            if tok:
+                headers["Authorization"] = f"Bearer {tok}"
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                return resp.read().decode("utf-8")
+    return Path(spec).read_text(encoding="utf-8")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Multi-turn Verilator Tool-Use Hardware Agent Evaluator.")
     ap.add_argument("--model", required=True)
     ap.add_argument("--base-url", default=os.environ.get("EVAL_BASE_URL", "http://127.0.0.1:8000/v1"))
     ap.add_argument("--api-key-env", default="EVAL_API_KEY")
-    ap.add_argument("--eval-data", type=Path, required=True)
+    ap.add_argument(
+        "--eval-data",
+        default="hf://scarionn/hwe-rl-halo-eval/env_rl_test.jsonl",
+        help="Path to local JSONL or hf://<repo_id>/<filename> (default: hf://scarionn/hwe-rl-halo-eval/env_rl_test.jsonl).",
+    )
     ap.add_argument("--seeds", default="42,43,44")
     ap.add_argument("--max-tasks", type=int, default=40)
     ap.add_argument("--max-turns", type=int, default=10)
@@ -598,7 +632,7 @@ def main() -> None:
 
     api_key = os.environ.get(args.api_key_env, "")
     seeds = [int(s.strip()) for s in args.seeds.split(",") if s.strip()]
-    raw_tasks = [json.loads(ln) for ln in args.eval_data.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    raw_tasks = [json.loads(ln) for ln in _resolve_eval_data_text(args.eval_data).splitlines() if ln.strip()]
     repairs = [t for t in raw_tasks if t.get("task_mode") == "repair"]
     opts = [t for t in raw_tasks if t.get("task_mode") != "repair"]
     if args.max_tasks > 0 and args.max_tasks < len(raw_tasks):
