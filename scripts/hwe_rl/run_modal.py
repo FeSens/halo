@@ -117,6 +117,12 @@ STAGE_SPECS = {
         "nemotron-stage3b-tool-grpo",
         [],
     ),
+    "nemotron-tool-rft-v2": (
+        "scripts/training/sft.py",
+        "scripts/hwe_rl/configs/nemotron_stage4_tool_rft_v2_b200_lora.yaml",
+        "nemotron-stage4-tool-rft-v2",
+        ["--gradient_accumulation_steps=1"],
+    ),
 }
 
 app = modal.App("halo-hwe-rl")
@@ -849,6 +855,108 @@ def eval_agent_b200(
             except subprocess.TimeoutExpired:
                 srv.kill()
         log_fh.close()
+
+
+@app.function(
+    image=eval_image,
+    gpu="B200:1",
+    volumes={"/mnt/halo": volume},
+    secrets=[modal.Secret.from_name("huggingface-secret")],
+    timeout=3600,
+)
+def eval_sanity_b200(
+    model_path: str,
+    out_name: str = "eval_sanity.json",
+    n_gsm8k: int = 100,
+    n_mmlu: int = 100,
+    max_tokens: int = 2048,
+    concurrency: int = 16,
+) -> dict:
+    import json
+    import urllib.request
+
+    volume.reload()
+    model_path = _resolve_ckpt_dir(model_path)
+    eval_dir = Path("/mnt/halo/evals")
+    eval_dir.mkdir(parents=True, exist_ok=True)
+
+    vllm_log = Path("/tmp/vllm_sanity_eval.log")
+    vllm_cmd = [
+        "vllm", "serve", model_path,
+        "--host", "127.0.0.1",
+        "--port", "8000",
+        "--max-model-len", "32768",
+        "--gpu-memory-utilization", "0.90",
+        "--mamba-ssm-cache-dtype", "float32",
+        "--enable-auto-tool-choice",
+        "--tool-call-parser", "qwen3_coder",
+        "--reasoning-parser", "nemotron_v3",
+    ]
+    print("[eval_sanity_modal] Starting vLLM:", " ".join(vllm_cmd), flush=True)
+    log_fh = open(vllm_log, "w", encoding="utf-8")
+    srv = subprocess.Popen(vllm_cmd, stdout=log_fh, stderr=subprocess.STDOUT)
+
+    try:
+        t0 = time.monotonic()
+        while True:
+            if srv.poll() is not None:
+                print(vllm_log.read_text(encoding="utf-8", errors="replace")[-4000:], flush=True)
+                raise RuntimeError(f"vLLM exited early with code {srv.returncode}")
+            try:
+                with urllib.request.urlopen("http://127.0.0.1:8000/health", timeout=2) as r:
+                    if r.status == 200:
+                        print(f"[eval_sanity_modal] vLLM healthy in {time.monotonic() - t0:.1f}s", flush=True)
+                        break
+            except Exception:
+                pass
+            if time.monotonic() - t0 > 900:
+                print(vllm_log.read_text(encoding="utf-8", errors="replace")[-4000:], flush=True)
+                raise TimeoutError("Timed out waiting for vLLM health")
+            time.sleep(3)
+
+        out_json = eval_dir / out_name
+        cmd = [
+            sys.executable, "-u", "/workspace/scripts/hwe_rl/eval_general_sanity.py",
+            "--model", model_path,
+            "--base-url", "http://127.0.0.1:8000/v1",
+            "--n-gsm8k", str(n_gsm8k),
+            "--n-mmlu", str(n_mmlu),
+            "--max-tokens", str(max_tokens),
+            "--concurrency", str(concurrency),
+            "--output-json", str(out_json),
+        ]
+        print("[eval_sanity_modal] Running:", " ".join(cmd), flush=True)
+        subprocess.run(cmd, check=True)
+        volume.commit()
+        return json.loads(out_json.read_text(encoding="utf-8"))
+    finally:
+        if srv.poll() is None:
+            srv.terminate()
+            try:
+                srv.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                srv.kill()
+        log_fh.close()
+
+
+@app.local_entrypoint()
+def eval_sanity_main(
+    model_path: str,
+    out_name: str = "eval_sanity.json",
+    n_gsm8k: int = 100,
+    n_mmlu: int = 100,
+    max_tokens: int = 2048,
+    concurrency: int = 16,
+) -> None:
+    res = eval_sanity_b200.remote(
+        model_path=model_path,
+        out_name=out_name,
+        n_gsm8k=n_gsm8k,
+        n_mmlu=n_mmlu,
+        max_tokens=max_tokens,
+        concurrency=concurrency,
+    )
+    print("[eval_sanity_modal] SUMMARY:", res)
 
 
 @app.local_entrypoint()
