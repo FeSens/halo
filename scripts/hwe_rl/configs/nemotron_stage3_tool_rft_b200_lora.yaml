@@ -50,19 +50,19 @@ merge_expert_lora_on_save: true
 
 # --- Sequence Length & Packing ---
 packing: true
-max_length: 24576                      # fits full 10-turn EDA tool trajectories cleanly (~5k-14k tokens each)
+max_length: 36864                      # fits both packed multi-turn tool trajectories AND full 1-shot surgical-think replay without truncation
 
 # --- Training Schedule (gentle refinement on top of ckpt-126) ---
 per_device_train_batch_size: 1
 per_device_eval_batch_size: 1
-gradient_accumulation_steps: 2         # 4 GPUs x 1 x 2 = 8 packed 24k seqs/step (~196k tok/step)
+gradient_accumulation_steps: 1         # 4 GPUs x 1 x 1 = 4 packed 36k seqs/step (~147k tok/step, ~22 steps/epoch -> ~88 steps)
 gradient_checkpointing: true
 gradient_checkpointing_kwargs:
   use_reentrant: true
-num_train_epochs: 3.0
-learning_rate: 4.0e-05                 # gentle half-LR positive RFT on top of ckpt-126 (zero collapse risk)
+num_train_epochs: 4.0
+learning_rate: 5.0e-05                 # gentle positive RFT on top of ckpt-126 (zero collapse risk)
 lr_scheduler_type: cosine
-warmup_steps: 5
+warmup_steps: 6
 weight_decay: 0.01
 max_grad_norm: 1.0
 seed: 42

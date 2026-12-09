@@ -109,7 +109,7 @@ STAGE_SPECS = {
         "scripts/training/sft.py",
         "scripts/hwe_rl/configs/nemotron_stage3_tool_rft_b200_lora.yaml",
         "nemotron-stage3-tool-rft",
-        ["--gradient_accumulation_steps=2"],
+        ["--gradient_accumulation_steps=1"],
     ),
     "nemotron-tool-grpo": (
         "scripts/training/grpo/offline.py",
