@@ -105,6 +105,18 @@ STAGE_SPECS = {
         "nemotron-stage2b-iter2-verilator-grpo",
         [],
     ),
+    "nemotron-tool-rft": (
+        "scripts/training/sft.py",
+        "scripts/hwe_rl/configs/nemotron_stage3_tool_rft_b200_lora.yaml",
+        "nemotron-stage3-tool-rft",
+        ["--gradient_accumulation_steps=2"],
+    ),
+    "nemotron-tool-grpo": (
+        "scripts/training/grpo/offline.py",
+        "scripts/hwe_rl/configs/nemotron_stage3b_tool_grpo_b200_lora.yaml",
+        "nemotron-stage3b-tool-grpo",
+        [],
+    ),
 }
 
 app = modal.App("halo-hwe-rl")

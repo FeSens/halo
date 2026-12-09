@@ -1,0 +1,86 @@
+# Stage 3 Multi-Turn EDA Tool-Use RFT (Rejection-Sampling LoRA SFT) — NVIDIA Nemotron 3.5 Lightning.
+# Starts from pure on-policy Iter 1 champion (`checkpoint-126`: 24.17% 1-shot strict apply, 14.17%
+# zero-shot multi-turn Verilator pass = 8.5x Base) and trains PURE POSITIVE LoRA SFT on:
+#   - 100% pure on-policy Verilator `-Wall` clean multi-turn tool trajectories (env_rl/train.jsonl)
+#   - Live `auto-arch-tournament` trajectories passing Verilator + Cosim + riscv-formal + FPGA CoreMark
+#   - Compact replay slice of `surgical-think-sft` (`tools: null`) to preserve 1-shot diff precision
+#
+# Uses Halo 1.3.0 native `tools_field: tools` + `interleaved_thinking: true` +
+# `train_on_completions_only: true` so every assistant turn (`<think>...</think>` + `<tool_call>`)
+# is supervised while all `tool` / `user` / `system` turns are masked (`-100`).
+#
+# Launch on Modal B200:4:
+#   MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run scripts/hwe_rl/run_modal.py::main \
+#     --stage nemotron-tool-rft --gpus 4 \
+#     --model-path /mnt/halo/checkpoints/nemotron-stage2b-think-onpolicy-grpo/checkpoint-126
+
+# --- Model ---
+model_name_or_path: nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16
+moe_balancing: bias_update
+
+# --- Dataset (private HF dataset scarionn/hwe-rl-nemotron-tool-rft with train + validation splits) ---
+dataset:
+  - scarionn/hwe-rl-nemotron-tool-rft
+conversation_field: prompt
+tools_field: tools
+interleaved_thinking: true
+train_on_completions_only: true
+dataset_num_proc: 16
+
+# --- Parallelism ---
+expert_parallel_size: 8                # overridden to 4 on B200:4 by run_modal.py
+fp32_grad_reduce: true
+
+# --- LoRA ---
+use_peft: true
+lora_r: 32
+lora_alpha: 64
+use_rslora: false
+lora_dropout: 0.0
+lora_target_modules:
+  - q_proj
+  - k_proj
+  - v_proj
+  - o_proj
+  - in_proj
+  - out_proj
+  - up_proj
+  - down_proj
+merge_expert_lora_on_save: true
+
+# --- Sequence Length & Packing ---
+packing: true
+max_length: 24576                      # fits full 10-turn EDA tool trajectories cleanly (~5k-14k tokens each)
+
+# --- Training Schedule (gentle refinement on top of ckpt-126) ---
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 2         # 4 GPUs x 1 x 2 = 8 packed 24k seqs/step (~196k tok/step)
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+num_train_epochs: 3.0
+learning_rate: 4.0e-05                 # gentle half-LR positive RFT on top of ckpt-126 (zero collapse risk)
+lr_scheduler_type: cosine
+warmup_steps: 5
+weight_decay: 0.01
+max_grad_norm: 1.0
+seed: 42
+data_seed: 42
+
+# --- Checkpointing & Eval ---
+output_dir: /outputs/hwe-rl-nemotron-stage3-tool-rft
+save_strategy: epoch
+eval_strategy: epoch
+save_total_limit: 2
+save_only_model: true
+generate_eval_examples: false
+logging_steps: 1
+logging_first_step: true
+report_to: none
+remove_unused_columns: false
+dataloader_num_workers: 2
+
+# --- Tokens & Chat Template ---
+pad_token: <unk>
+assistant_message_template: "<|im_start|>assistant\n"

@@ -1,0 +1,83 @@
+# Stage 3b Pure On-Policy Turn-Level EDA Tool-Use LoRA Offline GRPO — NVIDIA Nemotron 3.5 Lightning.
+# Trains 100% PURE ON-POLICY on multi-turn EDA agent + `auto-arch-tournament` turn-level groups
+# (`tools_field: tools`, single pure assistant turn per completion -> zero tool tokens in loss).
+#
+# Launch on Modal B200:4:
+#   MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run scripts/hwe_rl/run_modal.py::main \
+#     --stage nemotron-tool-grpo --gpus 4 \
+#     --model-path /mnt/halo/checkpoints/nemotron-stage3-tool-rft
+
+# --- Model ---
+model_name_or_path: nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16
+moe_balancing: none
+
+# --- Parallelism ---
+expert_parallel_size: 8                # overridden to 4 on B200:4 by run_modal.py
+fp32_grad_reduce: true
+
+# --- Dataset (100% pure on-policy turn-level groups on Modal Volume) ---
+dataset:
+  - /mnt/halo/datasets/nemotron-stage3b-tool-grpo/train.jsonl
+tools_field: tools
+test_size: 0.05
+
+# --- Offline GRPO Hyperparameters ---
+loss_type: dapo
+advantage_method: quantile_norm        # safe rank normalization on pure on-policy groups (proven in Iter 1!)
+best_completion_emphasis: 1.5
+drop_degenerate_groups: true
+initial_min_log_prob: -0.5             # schedules to -3.0
+use_chunked_grpo_logprobs: true
+
+# --- LoRA ---
+use_peft: true
+lora_r: 32
+lora_alpha: 64
+use_rslora: false
+lora_dropout: 0.0
+lora_target_modules:
+  - q_proj
+  - k_proj
+  - v_proj
+  - o_proj
+  - in_proj
+  - out_proj
+  - up_proj
+  - down_proj
+merge_expert_lora_on_save: true
+
+# --- Training ---
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 4         # overridden to 8 on B200:4 -> 32 completions/step
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+num_train_epochs: 2.0
+learning_rate: 8.0e-06                 # conservative pure on-policy GRPO update
+weight_decay: 0.01
+lr_scheduler_type: cosine
+warmup_steps: 8
+seed: 42
+data_seed: 42
+
+# --- Sequence Lengths ---
+max_prompt_length: 16384
+max_completion_length: 4096
+
+# --- Output ---
+output_dir: /outputs/hwe-rl-nemotron-stage3b-tool-grpo
+save_strategy: epoch
+eval_strategy: epoch
+save_total_limit: 2
+save_only_model: true
+generate_eval_examples: false
+logging_steps: 1
+logging_first_step: true
+report_to: none
+dataloader_num_workers: 2
+remove_unused_columns: false
+dataloader_drop_last: true
+
+# --- Tokens ---
+pad_token: <unk>
