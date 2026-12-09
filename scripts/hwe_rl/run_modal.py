@@ -99,6 +99,12 @@ STAGE_SPECS = {
         "nemotron-stage2b-think-onpolicy-grpo",
         [],
     ),
+    "nemotron-iter2-verilator-grpo": (
+        "scripts/training/grpo/offline.py",
+        "scripts/hwe_rl/configs/nemotron_stage2b_iter2_verilator_grpo_b200_lora.yaml",
+        "nemotron-stage2b-iter2-verilator-grpo",
+        [],
+    ),
 }
 
 app = modal.App("halo-hwe-rl")
@@ -457,7 +463,10 @@ def generate_rollouts_b200(
     max_tokens: int = 6144,
     max_tasks: int = 0,
     concurrency: int = 12,
-    disable_thinking: bool = True,
+    disable_thinking: bool = False,
+    reward_mode: str = "v2",
+    self_repair_attempts: int = 0,
+    max_no_pass_ratio: float = 0.0,
     push_dataset_repo: str = "",
 ) -> dict:
     import json
@@ -534,6 +543,9 @@ def generate_rollouts_b200(
             "--max-tokens", str(max_tokens),
             "--max-tasks", str(max_tasks),
             "--concurrency", str(concurrency),
+            "--reward-mode", reward_mode,
+            "--self-repair-attempts", str(self_repair_attempts),
+            "--max-no-pass-ratio", str(max_no_pass_ratio),
         ]
         if disable_thinking:
             gen_cmd.append("--disable-thinking")
@@ -762,6 +774,9 @@ def rollouts_main(
     max_tasks: int = 0,
     concurrency: int = 12,
     disable_thinking: bool = False,
+    reward_mode: str = "v2",
+    self_repair_attempts: int = 0,
+    max_no_pass_ratio: float = 0.0,
     push_dataset_repo: str = "",
 ) -> None:
     res = generate_rollouts_b200.remote(
@@ -774,6 +789,9 @@ def rollouts_main(
         max_tasks=max_tasks,
         concurrency=concurrency,
         disable_thinking=disable_thinking,
+        reward_mode=reward_mode,
+        self_repair_attempts=self_repair_attempts,
+        max_no_pass_ratio=max_no_pass_ratio,
         push_dataset_repo=push_dataset_repo,
     )
     print("[rollouts_modal] SUMMARY:", res)
