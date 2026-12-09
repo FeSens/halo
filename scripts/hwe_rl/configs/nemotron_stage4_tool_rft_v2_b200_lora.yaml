@@ -7,10 +7,10 @@
 #   - 171 live-Verilator-verified 4-turn surgical tool trajectories
 #   - 80 compact 1-shot `surgical-think-sft` replay rows (`tools: null`) to preserve single-shot precision
 #
-# Launch on Modal B200:4:
+# Launch on Modal B200:4 (ReST^EM clean restart from Stage 2b ckpt-126 on 2.25x expanded zero-lint_off v2 pool):
 #   MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run scripts/hwe_rl/run_modal.py::main \
 #     --stage nemotron-tool-rft-v2 --gpus 4 \
-#     --model-path /mnt/halo/checkpoints/<best_stage3_or_3b_ckpt>
+#     --model-path /mnt/halo/checkpoints/nemotron-stage2b-think-onpolicy-grpo/checkpoint-126
 
 # --- Model ---
 model_name_or_path: nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16
@@ -58,7 +58,7 @@ gradient_checkpointing: true
 gradient_checkpointing_kwargs:
   use_reentrant: true
 num_train_epochs: 3.0
-learning_rate: 3.0e-05                 # gentler than Stage 3's 5e-5 for crisp convergence
+learning_rate: 4.0e-05                 # ReST^EM restart from ckpt-126 on 439-row v2 dataset (2.25x Stage 3)
 lr_scheduler_type: cosine
 warmup_steps: 6
 weight_decay: 0.01
