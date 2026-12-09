@@ -31,6 +31,7 @@ from typing import Any
 from eval_hwe_rtl_agent import (
     RTL_AGENT_TOOLS,
     _exec_tool,
+    added_lint_off_pragma,
     build_unified_diff,
     call_chat_with_tools,
     has_nontrivial_rtl_change,
@@ -425,7 +426,10 @@ def run_tournament_slot(
 
         # --- Final Official 4-Stage EDA Gate ---
         rtl_changed = has_nontrivial_rtl_change(champion_rtl, cur_rtl)
-        lint_ok, lint_diag = (run_verilator_on_dict(cur_rtl) if rtl_changed else (False, "no_rtl_change"))
+        pragma_hack = added_lint_off_pragma(champion_rtl, cur_rtl)
+        if pragma_hack:
+            rtl_changed = False
+        lint_ok, lint_diag = (run_verilator_on_dict(cur_rtl) if rtl_changed else (False, "forbidden_lint_off" if pragma_hack else "no_rtl_change"))
         cosim_res: dict[str, Any] = {"passed": False}
         formal_res: dict[str, Any] = {"passed": False}
         fpga_res: dict[str, Any] = {"passed": False}

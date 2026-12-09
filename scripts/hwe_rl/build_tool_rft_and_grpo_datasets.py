@@ -131,6 +131,9 @@ def main() -> None:
             continue
         if not (r.get("rtl_changed") and r.get("lint_passed")):
             continue
+        diff_raw = r.get("diff") or ""
+        if any(ln.startswith("+") and "lint_off" in ln.lower() for ln in diff_raw.splitlines()):
+            continue
         cleaned = _clean_messages(r.get("messages") or [])
         if cleaned is None:
             continue
@@ -171,6 +174,9 @@ def main() -> None:
     for idx, r in enumerate(tourn_rows):
         gate = str(r.get("gate") or "")
         if gate not in gate_copies:
+            continue
+        diff_raw = r.get("diff") or ""
+        if any(ln.startswith("+") and "lint_off" in ln.lower() for ln in diff_raw.splitlines()):
             continue
         cleaned = _clean_messages(r.get("messages") or [])
         if cleaned is None:

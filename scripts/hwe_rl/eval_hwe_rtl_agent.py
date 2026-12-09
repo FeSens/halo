@@ -47,12 +47,20 @@ from eval_hwe_rtl import (
 
 _BLOCK_COMMENT_RE = re.compile(r"/\*[\s\S]*?\*/")
 _LINE_COMMENT_RE = re.compile(r"//[^\n]*")
+_LINT_OFF_RE = re.compile(r"verilator\s+lint_off", re.I)
 
 
 def _strip_sv_comments(src: str) -> str:
     s = _BLOCK_COMMENT_RE.sub("", src or "")
     s = _LINE_COMMENT_RE.sub("", s)
     return re.sub(r"\s+", " ", s).strip()
+
+
+def added_lint_off_pragma(orig_rtl: dict[str, str], cur_rtl: dict[str, str]) -> bool:
+    """Return True if candidate RTL added any new `verilator lint_off` suppression pragma."""
+    orig_n = sum(len(_LINT_OFF_RE.findall(v)) for v in orig_rtl.values())
+    cur_n = sum(len(_LINT_OFF_RE.findall(v)) for v in cur_rtl.values())
+    return cur_n > orig_n
 
 AGENT_SYSTEM_PROMPT = (
     "You are an expert RISC-V hardware designer and Verilator verification engineer working on a 5-stage RV32IM CPU "
@@ -366,6 +374,8 @@ def _exec_tool(
             return f"ERROR: old_text not found verbatim in {p}. Call read_rtl({p!r}) and copy exact lines without line numbers.{hint}", meta
         if cnt > 1:
             return f"ERROR: old_text matched {cnt} times in {p}. Include 2-3 more surrounding lines to make it unique.", meta
+        if _LINT_OFF_RE.search(new_t) and len(_LINT_OFF_RE.findall(new_t)) > len(_LINT_OFF_RE.findall(old_t)):
+            return "ERROR: adding `verilator lint_off` pragmas is forbidden. Fix the actual RTL width/signal/port cleanly.", meta
         cur_rtl[p] = body.replace(old_t, new_t, 1)
         if not cur_rtl[p].endswith("\n"):
             cur_rtl[p] += "\n"
@@ -523,9 +533,13 @@ def run_agent_episode(
             break
 
     rtl_changed = has_nontrivial_rtl_change(orig_rtl, cur_rtl)
+    pragma_hack = added_lint_off_pragma(orig_rtl, cur_rtl)
     lint_passed = False
     lint_err = ""
-    if rtl_changed:
+    if pragma_hack:
+        rtl_changed = False
+        lint_err = "forbidden_verilator_lint_off_pragma"
+    elif rtl_changed:
         lint_passed, lint_out = run_verilator_on_dict(cur_rtl)
         if not lint_passed:
             lint_err = lint_out[:800]
