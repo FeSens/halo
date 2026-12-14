@@ -7,6 +7,7 @@
 - Best-use tracks: `modal`
 - Team lead: `@FeSens`
 - Branch of the public fork that holds the final code: `ft-nemotron`
+- Writeup: `https://huggingface.co/spaces/scarionn/hwe-rl-nemotron-halo-writeup`
 
 ## What changed and why
 
