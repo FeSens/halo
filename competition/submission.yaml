@@ -79,7 +79,7 @@ finetune:
     - "modal-vllm: nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16"
   eval_command: "python scripts/hwe_rl/eval_hwe_rtl_agent.py --model <MODEL> --base-url http://127.0.0.1:8000/v1 --eval-data hf://scarionn/hwe-rl-halo-eval/env_rl_test.jsonl --seeds 42,43,44 --max-tasks 40 --max-turns 10 --max-tokens 3072 --temperature 0.6 --concurrency 8 --output-json /tmp/eval_agent_3seed.json"
   eval_data: "scarionn/hwe-rl-halo-eval"
-  post: ""
+  post: "https://x.com/reasoningTokens/status/2132455708629012832"
 
 # ------------------------------------------------------------------------------------------------------------
 # 6. Best-use tracks                                                               (anything in partner_tracks)

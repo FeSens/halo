@@ -8,6 +8,7 @@
 - Team lead: `@FeSens`
 - Branch of the public fork that holds the final code: `ft-nemotron`
 - Writeup: `https://huggingface.co/spaces/scarionn/hwe-rl-nemotron-halo-writeup`
+- X post: `https://x.com/reasoningTokens/status/2132455708629012832`
 
 ## What changed and why
 
